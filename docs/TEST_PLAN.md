@@ -207,6 +207,23 @@ recorded as *not run* in the validation report.
 protection level that is reported comes from the platform; on the emulator it
 is `UNAVAILABLE`, which is the honest answer for that platform.
 
+### 7.1 Further on-device suites
+
+Beyond the core suite above, the on-device tests cover:
+
+| Suite | What it pins down |
+|-------|-------------------|
+| `GalleryInstrumentedTest` | The media stays encrypted, the index and the thumbnails stay sealed, the recycle bin only moves ciphertext, albums work, and a master-key rotation leaves every object readable |
+| `RecycleBinRetentionTest` | The 30-day promise: an item at 30 days is shredded (objects *and* thumbnails, normal **and** private bin), an item inside its window is kept, and restoring an item restarts the window |
+| `BackupInstrumentedTest` | The backup survives a wiped sandbox *and* a lost Keystore key and restores every item; a wrong passphrase, a truncated backup and a foreign file leave the vault byte-for-byte untouched; device-bound key material never travels inside a backup |
+| `ArchiveInstrumentedTest` | The polyglot archive round trip, including the gallery viewer extraction |
+| `RecoveryInstrumentedTest` | The passphrase recovery envelope re-opens the vault after the Keystore key is lost |
+| `KeystoreProbeTest` | The platform reports the protection level it actually provides |
+
+The retention rule itself (`BinRetention`) is a pure object so it is also
+covered by JVM unit tests: the shredder and the "days left" labels read the
+same rule, and the two can never drift apart again.
+
 ## 8. Storage leakage audit (section G of the brief)
 
 See `docs/VALIDATION_REPORT.md` for the executed audit. The audit:
@@ -247,4 +264,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-android.ps1
 cd android
 gradlew.bat assembleDebug
 gradlew.bat connectedDebugAndroidTest
+
+# Android: the same instrumented tests against the minified release artifact.
+# The test APK is signed with the debug key for this, and the release build
+# gains the keep rules in proguard-instrumentation-rules.pro so R8 cannot
+# drop the classes the tests address directly.
+gradlew.bat connectedReleaseAndroidTest -Pzarc.testBuildType=release
 ```

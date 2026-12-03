@@ -38,6 +38,12 @@ class VaultRepository(context: Context) {
     /** The application private vault directory. */
     private val vaultDir: File get() = File(appContext.noBackupFilesDir, "vault")
 
+    /** The vault directory: objects, indexes, thumbnails and the private area. */
+    fun vaultDirectory(): File = vaultDir
+
+    /** The directory that holds the wrapped and the staged master keys. */
+    fun keysDirectory(): File = File(appContext.noBackupFilesDir, "keys")
+
     /** The passphrase protected copy of the vault master key. */
     val recoveryEnvelopeFile: File = File(appContext.noBackupFilesDir, "keys/vmk.recovery")
 
@@ -73,13 +79,16 @@ class VaultRepository(context: Context) {
      * Remove plaintext leftovers from earlier runs.
      *
      * This runs at startup, before any viewer or archive session is active, so
-     * it can safely remove every transient export and session directory.
+     * it can safely remove every transient export and session directory. The
+     * staging directory of an interrupted restore goes with it: its contents
+     * are only meaningful for the process that staged them.
      */
     fun purgeStaleTransientFiles() {
         ensureDirectories()
         exportDir.listFiles()?.forEach { it.deleteRecursively() }
         File(appContext.cacheDir, "exports").listFiles()?.forEach { it.deleteRecursively() }
         workDir.listFiles()?.forEach { it.deleteRecursively() }
+        File(appContext.noBackupFilesDir, "backup_stage").deleteRecursively()
         appContext.cacheDir.listFiles()?.forEach { entry ->
             val name = entry.name
             if (
@@ -393,11 +402,22 @@ class VaultRepository(context: Context) {
 
         val binDir = File(vaultDir, "bin")
         for (directory in listOf(objectsDir, binDir)) {
+            if (!directory.isDirectory) continue
             val report = ZarcNative.nativeRotateMasterKey(
                 oldKey,
                 newKey,
                 directory.absolutePath,
             )
+            // The JNI bridge hands back null when the native side failed (an
+            // unreadable directory, a rejected key, an I/O error). Reading the
+            // counts blindly turned every one of those into a hard crash inside
+            // the very code path that exists to recover the vault.
+            if (report == null || report.size < 2) {
+                throw KeystoreFailure(
+                    "the rotation of ${directory.name} could not be completed; " +
+                        "the vault keeps its current key",
+                )
+            }
             rotated += report[0]
             skipped += report[1]
         }

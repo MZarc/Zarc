@@ -205,3 +205,59 @@ chunk plaintexts  = 65536, 65536, 18928
 ciphertext_length = 150000 + 3 * 17 = 150051
 file size         = 152 + 150051 = 150203
 ```
+
+---
+
+# The Zarc backup container (version 1)
+
+A backup is one file the user owns, written through the Storage Access
+Framework to a destination they pick. It exists because the vault itself
+lives in `noBackupFilesDir`, which is deleted with the app on uninstall or on
+"clear app data": the only way out of that is a copy outside the sandbox.
+
+```text
++---------------------------+  offset 0
+|  magic "ZCBK1" (5 bytes)  |
+|  u8 format version (1)    |
+|  u8 reserved (0)          |
++---------------------------+
+|  entry                    |  repeated until the end of the file
+|    u16 name length        |
+|    utf-8 name             |
+|    u64 payload length     |
+|    payload bytes          |
++---------------------------+
+```
+
+## Members
+
+| Name | Contents |
+| :--- | :--- |
+| `manifest.blob` | JSON description (creation time, item counts, app version), sealed with the vault master key |
+| `keys/vmk.zarc` | the vault master key, wrapped with an Argon2id key derived from the backup passphrase (the recovery envelope format) |
+| `keys/vmk.witness` | proves that the unwrapped key really is the vault master key |
+| `keys/private.zarc` | the private subkey, wrapped with the same passphrase; only present while the private area is unlocked at backup time |
+| `vault/**` | the encrypted objects, the sealed index, the sealed thumbnails and both recycle bins, byte for byte as they sit in the vault |
+
+## What the container deliberately leaves out
+
+* `private/gate.bin` — the biometric gate is bound to one device's Keystore
+  key; a restore creates a new one instead of carrying the old one.
+* `keys/vmk.wrapped`, `keys/vmk.next` — the Keystore wrapped master key and
+  the staged rotation key are device bound as well.
+
+## Restore ordering
+
+A restore never edits the live vault before the backup has proven itself:
+
+1. the whole file is staged into the app sandbox and every member name is
+   checked to stay inside the backup (no absolute paths, no `..`),
+2. the backup passphrase unwraps `keys/vmk.zarc`; the witness verifies the
+   key, so a wrong passphrase fails here,
+3. `keys/private.zarc` (when present) is unwrapped and proven against the
+   staged private index,
+4. the user confirms the replacement, seeing the manifest summary first,
+5. only then are the live vault and its key material erased, the staged
+   material is moved in, the recovered master key is bound to this device's
+   Keystore key, and the private subkey is wrapped behind one fresh biometric
+   authentication.

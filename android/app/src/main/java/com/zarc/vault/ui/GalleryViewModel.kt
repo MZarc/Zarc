@@ -4,6 +4,8 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.zarc.vault.core.BackupRepository
+import com.zarc.vault.core.UninstallProtection
 import com.zarc.vault.gallery.Album
 import com.zarc.vault.gallery.GalleryRepository
 import com.zarc.vault.gallery.MediaItem
@@ -133,6 +135,20 @@ data class GalleryUiState(
     val appStealthDialogOpen: Boolean = false,
     /** Whether viewing the private recycle bin inside the private area. */
     val inPrivateBin: Boolean = false,
+    /** Whether the vault holds anything a backup could lose. */
+    val hasVaultData: Boolean = false,
+    /** When the last encrypted backup was written, or null if there is none. */
+    val lastBackupAt: Long? = null,
+    /** The backup document the user picked for a restore, awaiting the passphrase. */
+    val restoreSourceUri: Uri? = null,
+    /** The staged backup that waits for the "replace the vault" confirmation. */
+    val pendingRestoreSummary: BackupRepository.Summary? = null,
+    /** Whether the restored private area is waiting for its biometric gate. */
+    val privateGateWrapPending: Boolean = false,
+    /** Whether uninstalling the app is blocked (only possible on a provisioned device). */
+    val uninstallProtectionEnabled: Boolean = false,
+    /** Whether this device can block the uninstall of the app at all. */
+    val uninstallProtectionAvailable: Boolean = false,
 ) {
     /** The items of the roll after the filter and the search. */
     val roll: List<MediaItem>
@@ -221,6 +237,14 @@ data class GalleryUiState(
         get() = selection.isNotEmpty() && selection.all { id -> index.find(id)?.isFavorite == true }
 }
 
+/** What a refresh of the view model reads out of the vault. */
+private data class RefreshOutcome(
+    val index: VaultIndex,
+    val privateIndex: VaultIndex?,
+    val privateAvailable: Boolean,
+    val hasVaultData: Boolean,
+)
+
 /**
  * The view model of the gallery.
  *
@@ -233,6 +257,15 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     /** The gallery data. */
     val repository = GalleryRepository(application)
 
+    /** The encrypted backup of the vault, written outside the app sandbox. */
+    private val backup = BackupRepository(application, repository.vault)
+
+    /** Whether this device can block the uninstall of the app at all. */
+    private val uninstallProtection = UninstallProtection(application)
+
+    /** A staged restore that waits for the user's confirmation. */
+    private var pendingRestore: BackupRepository.PreparedRestore? = null
+
     private val preferences =
         application.getSharedPreferences("zarc.gallery", Application.MODE_PRIVATE)
 
@@ -241,6 +274,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             gridColumns = preferences.getInt("grid.columns", 4).coerceIn(2, 6),
             appLockEnabled = preferences.getBoolean("security.app_lock", false),
             stealthLockEnabled = preferences.getBoolean("security.stealth_lock", false),
+            lastBackupAt = preferences.getLong("backup.completed_at", 0L)
+                .takeIf { it > 0L },
+            uninstallProtectionEnabled = preferences.getBoolean("security.uninstall_block", false),
+            uninstallProtectionAvailable = uninstallProtection.status().canBlockUninstall,
         ),
     )
     /** The observable state. */
@@ -249,6 +286,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     init {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
+                // Re-assert the uninstall block on every start: an update or a
+                // re-provisioning can clear it, and the user's choice must
+                // survive them.
+                if (preferences.getBoolean("security.uninstall_block", false)) {
+                    uninstallProtection.setUninstallBlocked(true)
+                }
                 repository.vault.recoverPendingRotation()
                 repository.vault.purgeStaleTransientFiles()
                 repository.clearViewerCache()
@@ -264,32 +307,45 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 runCatching {
                     val index = repository.loadIndexAndPurgeExpired()
                     val key = repository.unlockedPrivateKey
-                    val privateIndex = if (key != null) repository.loadPrivateIndex(key) else null
-                    Triple(index, privateIndex, repository.hasPrivateArea())
+                    // The private bin is purged in the same pass: an item that
+                    // expired while the private area was locked is removed the
+                    // moment the area is opened again.
+                    val privateIndex = if (key != null) {
+                        repository.loadPrivateIndexAndPurgeExpired(key)
+                    } else {
+                        null
+                    }
+                    RefreshOutcome(
+                        index = index,
+                        privateIndex = privateIndex,
+                        privateAvailable = repository.hasPrivateArea(),
+                        hasVaultData = repository.vault.hasStoredObjects(),
+                    )
                 }
             }
-            result.onSuccess { (index, privateIndex, privateAvailable) ->
+            result.onSuccess { outcome ->
                 // Re-read the state after the IO work: the user may have
                 // switched tabs, opened a viewer or changed the selection
                 // while the index was loading.
                 val latest = _state.value
                 _state.value = latest.copy(
-                    index = index,
+                    index = outcome.index,
                     privateIndex = when {
                         !latest.privateUnlocked -> VaultIndex()
-                        privateIndex != null -> privateIndex
+                        outcome.privateIndex != null -> outcome.privateIndex
                         else -> latest.privateIndex
                     },
-                    privateAvailable = privateAvailable,
+                    privateAvailable = outcome.privateAvailable,
+                    hasVaultData = outcome.hasVaultData,
                     viewerItem = latest.viewerItem?.let { item ->
-                        if (item.isPrivate) privateIndex?.find(item.id) else index.find(item.id)
+                        if (item.isPrivate) outcome.privateIndex?.find(item.id) else outcome.index.find(item.id)
                     },
                     splitItem = latest.splitItem?.let { item ->
-                        if (item.isPrivate) privateIndex?.find(item.id) else index.find(item.id)
+                        if (item.isPrivate) outcome.privateIndex?.find(item.id) else outcome.index.find(item.id)
                     },
-                    albumId = latest.albumId?.takeIf { id -> index.albums.any { it.id == id } },
+                    albumId = latest.albumId?.takeIf { id -> outcome.index.albums.any { it.id == id } },
                     selection = latest.selection.filterTo(mutableSetOf()) { id ->
-                        index.find(id) != null || privateIndex?.find(id) != null
+                        outcome.index.find(id) != null || outcome.privateIndex?.find(id) != null
                     },
                 )
             }.onFailure { error ->
@@ -302,6 +358,29 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     fun setAppLockEnabled(enabled: Boolean) {
         preferences.edit().putBoolean("security.app_lock", enabled).apply()
         _state.value = _state.value.copy(appLockEnabled = enabled)
+    }
+
+    /**
+     * Block (or unblock) the uninstallation of the app.
+     *
+     * The switch only exists where the platform allows it: on a device that was
+     * provisioned for Zarc as Device or Profile Owner. Everywhere else the
+     * call is refused and the setting stays off, because a switch that claims
+     * protection it cannot deliver would be a lie in the settings screen.
+     *
+     * @return true when the platform accepted the change.
+     */
+    fun setUninstallProtectionEnabled(enabled: Boolean): Boolean {
+        if (!uninstallProtection.status().canBlockUninstall) {
+            _state.value = _state.value.copy(uninstallProtectionAvailable = false)
+            return false
+        }
+        if (!uninstallProtection.setUninstallBlocked(enabled)) {
+            return false
+        }
+        preferences.edit().putBoolean("security.uninstall_block", enabled).apply()
+        _state.value = _state.value.copy(uninstallProtectionEnabled = enabled)
+        return true
     }
 
     /** Toggle stealth dynamic time-based PIN protection for private vault. */
@@ -336,6 +415,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             pageLimit = PAGE_SIZE,
             message = null,
         )
+        // The recycle bin is the one section whose contents change with the
+        // clock: opening it always re-evaluates the 30-day retention.
+        if (tab == GalleryTab.BIN) {
+            refresh()
+        }
     }
 
     /** Return to the roll from any section, viewer or nested screen. */
@@ -874,9 +958,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     // If a legacy private area was upgraded, finish moving its
-                    // objects to the independent subkey before showing it.
+                    // objects to the independent subkey before showing it. The
+                    // private bin is shredded in the same pass, so unlocking
+                    // always removes the items that expired while it was locked.
                     repository.finishPrivateMigration(key)
-                    repository.loadPrivateIndex(key)
+                    repository.loadPrivateIndexAndPurgeExpired(key)
                 }
             }
             _state.value = _state.value.copy(busy = false, busyMessage = null)
@@ -918,6 +1004,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     fun openPrivateBin() {
         _state.value = _state.value.copy(inPrivateBin = true, selection = emptySet())
+        // The retention countdown is evaluated on open: an item that reached
+        // its 30 days while the app was running must not still be listed.
+        refresh()
     }
 
     fun closePrivateBin() {
@@ -941,6 +1030,199 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             _state.value = _state.value.copy(busy = false, busyMessage = null)
             refresh()
             message("private bin emptied")
+        }
+    }
+
+    // ---------------------------------------------------------- backup
+
+    /** The file name a new backup is offered with by the document picker. */
+    fun backupFileName(): String = backup.defaultBackupName()
+
+    /**
+     * Write an encrypted backup of the vault to [target].
+     *
+     * The private area travels with the backup only while it is unlocked:
+     * its subkey is released by the biometric gate and is never stored.
+     */
+    fun createBackup(target: Uri, passphrase: CharArray) {
+        val privateKey = repository.unlockedPrivateKey
+        val current = _state.value
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, busyMessage = "Encrypting the backup...")
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    backup.createBackup(
+                        target = target,
+                        options = BackupRepository.Options(
+                            privateSubkey = privateKey,
+                            passphrase = passphrase,
+                            publicItemCount = current.roll.size,
+                            privateItemCount = if (privateKey != null) current.privateItems.size else 0,
+                            albumCount = current.index.albums.size,
+                        ),
+                        onProgress = { step ->
+                            _state.value = _state.value.copy(busyMessage = step)
+                        },
+                    )
+                }
+            }
+            _state.value = _state.value.copy(busy = false, busyMessage = null)
+            result.onSuccess { written ->
+                val completedAt = System.currentTimeMillis()
+                preferences.edit().putLong("backup.completed_at", completedAt).apply()
+                _state.value = _state.value.copy(lastBackupAt = completedAt)
+                message(
+                    if (written.includedPrivate) {
+                        "Encrypted backup saved: the vault and the private area are inside"
+                    } else {
+                        "Encrypted backup saved: ${written.fileCount} encrypted objects"
+                    },
+                )
+            }.onFailure { error ->
+                message("the backup could not be written: ${error.message}")
+            }
+        }
+    }
+
+    /** Remember the backup document the user picked for the restore flow. */
+    fun setRestoreSource(source: Uri) {
+        _state.value = _state.value.copy(restoreSourceUri = source)
+    }
+
+    /** Forget the picked document; the restore never started. */
+    fun clearRestoreSource() {
+        _state.value = _state.value.copy(restoreSourceUri = null)
+    }
+
+    /**
+     * Stage a backup and prove the passphrase.
+     *
+     * The live vault is untouched until the user confirms the replacement in
+     * [confirmRestore], so a wrong passphrase can never destroy anything.
+     */
+    fun inspectRestore(source: Uri, passphrase: CharArray) {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(
+                restoreSourceUri = null,
+                busy = true,
+                busyMessage = "Opening the backup...",
+            )
+            val result = withContext(Dispatchers.IO) {
+                runCatching { backup.prepareRestore(source, passphrase) }
+            }
+            _state.value = _state.value.copy(busy = false, busyMessage = null)
+            result.onSuccess { prepared ->
+                pendingRestore = prepared
+                _state.value = _state.value.copy(pendingRestoreSummary = prepared.summary)
+            }.onFailure { error ->
+                message("the backup could not be opened: ${error.message}")
+            }
+        }
+    }
+
+    /** The user confirmed the replacement; the restore goes ahead. */
+    fun confirmRestore() {
+        val prepared = pendingRestore ?: return
+        // The private area of the *live* vault is closed first: its subkey
+        // belongs to the state that is about to be replaced.
+        lockPrivateArea()
+        if (prepared.hasPrivate) {
+            _state.value = _state.value.copy(
+                pendingRestoreSummary = null,
+                privateGateWrapPending = true,
+            )
+            return
+        }
+        commitRestore(prepared, gateWrapped = null)
+    }
+
+    /** Abandon a staged restore and keep the live vault exactly as it is. */
+    fun cancelRestore() {
+        pendingRestore?.zeroize()
+        pendingRestore = null
+        _state.value = _state.value.copy(
+            pendingRestoreSummary = null,
+            privateGateWrapPending = false,
+        )
+    }
+
+    /**
+     * Hand the private subkey of a staged restore to the activity, which wraps
+     * it with this device's authentication bound key.
+     *
+     * The view model gives the key away here; the activity returns it with the
+     * wrapped gate blob in [onPrivateGateWrapped].
+     */
+    fun takePendingPrivateSubkey(): ByteArray? {
+        val prepared = pendingRestore ?: return null
+        val key = prepared.privateSubkey ?: return null
+        return key.copyOf()
+    }
+
+    /**
+     * Complete a restore whose private area has just been re-wrapped for this
+     * device by the biometric prompt.
+     */
+    fun onPrivateGateWrapped(wrapped: ByteArray?, subkey: ByteArray?) {
+        val prepared = pendingRestore ?: return
+        if (wrapped == null || subkey == null) {
+            cancelRestore()
+            message("the private area of the backup could not be protected on this device")
+            return
+        }
+        commitRestore(prepared, gateWrapped = wrapped) {
+            repository.unlockedPrivateKey?.fill(0)
+            repository.unlockedPrivateKey = subkey
+            onPrivateUnlocked(subkey)
+        }
+    }
+
+    private fun commitRestore(
+        prepared: BackupRepository.PreparedRestore,
+        gateWrapped: ByteArray?,
+        onCommitted: (() -> Unit)? = null,
+    ) {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, busyMessage = "Restoring the vault...")
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    backup.commitRestore(prepared, gateWrapped)
+                    repository.vault.purgeStaleTransientFiles()
+                    repository.clearViewerCache()
+                }
+            }
+            _state.value = _state.value.copy(
+                busy = false,
+                busyMessage = null,
+                privateGateWrapPending = false,
+            )
+            result.onSuccess {
+                val summary = prepared.summary
+                val scope = if (gateWrapped != null) "the vault and the private area" else "the vault"
+                val counts = when {
+                    summary.publicItems <= 0 && summary.privateItems <= 0 -> ""
+                    summary.privateItems > 0 ->
+                        " (${summary.publicItems} items and ${summary.privateItems} private items)"
+                    else -> " (${summary.publicItems} items)"
+                }
+                pendingRestore = null
+                prepared.zeroize()
+                _state.value = _state.value.copy(pendingRestoreSummary = null)
+                if (onCommitted != null) {
+                    onCommitted()
+                } else {
+                    refresh()
+                }
+                message("Restore complete: $scope was rebuilt from the backup$counts")
+            }.onFailure { error ->
+                pendingRestore?.zeroize()
+                pendingRestore = null
+                _state.value = _state.value.copy(
+                    pendingRestoreSummary = null,
+                    privateGateWrapPending = false,
+                )
+                message("the restore failed: ${error.message}")
+            }
         }
     }
 

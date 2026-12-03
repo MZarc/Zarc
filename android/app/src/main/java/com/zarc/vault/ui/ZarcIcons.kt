@@ -6,6 +6,8 @@ import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
@@ -129,4 +131,63 @@ internal object ZarcIcons {
     val Mail = Icons.Rounded.Email
     val Globe = Icons.Rounded.Language
     val Code = Icons.Rounded.Code
+
+    val Visibility = Icons.Rounded.Visibility
+    val VisibilityOff = Icons.Rounded.VisibilityOff
+
+    /** A cloud with an arrow dropping into it: an encrypted backup. */
+    val Backup: ImageVector = ImageVector.Builder(
+        name = "ZarcBackup",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(19.35f, 10.04f)
+            curveTo(18.67f, 6.59f, 15.64f, 4f, 12f, 4f)
+            curveTo(9.11f, 4f, 6.6f, 5.64f, 5.35f, 8.04f)
+            curveTo(2.34f, 8.36f, 0f, 10.91f, 0f, 14f)
+            curveTo(0f, 17.31f, 2.69f, 20f, 6f, 20f)
+            lineTo(19f, 20f)
+            curveTo(21.76f, 20f, 24f, 17.76f, 24f, 15f)
+            curveTo(24f, 12.36f, 21.95f, 10.22f, 19.35f, 10.04f)
+            close()
+        }
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(11f, 7f)
+            lineTo(13f, 7f)
+            lineTo(13f, 13.4f)
+            lineTo(15.5f, 13.4f)
+            lineTo(12f, 17.4f)
+            lineTo(8.5f, 13.4f)
+            lineTo(11f, 13.4f)
+            close()
+        }
+    }.build()
+
+    /** An open padlock with a keyhole: the restore of a backup. */
+    val RestoreBackup: ImageVector = ImageVector.Builder(
+        name = "ZarcRestoreBackup",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(12f, 2f)
+            curveTo(15.31f, 2f, 18f, 4.69f, 18f, 8f)
+            lineTo(18f, 9.5f)
+            curveTo(19.56f, 9.5f, 20.86f, 10.4f, 21.45f, 11.7f)
+            curveTo(21.79f, 12.5f, 22f, 13.4f, 22f, 14.4f)
+            curveTo(22f, 18.1f, 19.1f, 21f, 15.4f, 21f)
+            lineTo(8.6f, 21f)
+            curveTo(4.9f, 21f, 2f, 18.1f, 2f, 14.4f)
+            curveTo(2f, 10.7f, 4.9f, 7.8f, 8.6f, 7.8f)
+            lineTo(9f, 7.8f)
+            lineTo(9f, 8f)
+            curveTo(9f, 10.21f, 11.79f, 10.21f, 11f, 8f)
+            close()
+        }
+    }.build()
 }

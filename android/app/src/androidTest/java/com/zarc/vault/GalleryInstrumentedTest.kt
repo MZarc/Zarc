@@ -40,7 +40,10 @@ class GalleryInstrumentedTest {
     @After
     fun tearDown() {
         // Every test starts from an empty vault: the objects, the sealed index
-        // and the sealed thumbnails are removed.
+        // and the sealed thumbnails are removed. A staged rotation key is
+        // removed with them: an interrupted rotation that points at objects
+        // that no longer exist would otherwise be recovered on the next start
+        // and fail for a reason that has nothing to do with the test.
         gallery.objectsDir.listFiles()?.forEach { it.delete() }
         gallery.vault.exportDir.listFiles()?.forEach { it.delete() }
         val root = gallery.objectsDir.parentFile
@@ -48,6 +51,10 @@ class GalleryInstrumentedTest {
         java.io.File(root, "index.bin.corrupt").delete()
         java.io.File(root, "thumbs").deleteRecursively()
         java.io.File(root, "bin").deleteRecursively()
+        java.io.File(
+            context.noBackupFilesDir,
+            "keys/vmk.next",
+        ).delete()
     }
 
     @Test

@@ -670,3 +670,43 @@ separately instead of hiding them.
 **Overall:** the milestone is an *experimental prototype* with a complete,
 passing test suite. It is ready for a security review, but it is not
 production ready, not audited and not verified on real hardware.
+
+---
+
+## 9. Verification of 1.0.2 (2026-12-03)
+
+Everything below was executed on 2026-12-03 in the same environment, after the
+1.0.2 changes (encrypted backup and restore, the retention fix, the uninstall
+protection and the platform fixes they uncovered).
+
+| Check | Command / artifact | Result |
+|-------|--------------------|--------|
+| JVM unit tests | `gradlew :app:testDebugUnitTest` | **PASS** - 17 tests: 6 backup-container framing tests, 6 recycle-bin retention tests, 5 archive model tests |
+| Rust core and JNI layer | `cargo test -p zarc-core` | **PASS** |
+| Native library, 4 ABIs | `tools\build-android.ps1` | **PASS** - `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` rebuilt and staged |
+| On-device tests (debug) | `gradlew :app:connectedDebugAndroidTest` | **PASS** - 48/48, including 5 new retention tests and 5 backup round-trip tests |
+| On-device tests (release, R8, signed) | `gradlew :app:connectedReleaseAndroidTest -Pzarc.testBuildType=release` | **PASS** - 48/48 against the minified artifact |
+| Release APK | `android/app/build/outputs/apk/release/app-release.apk` | **PASS** - `com.meet.zarc`, versionCode 3, versionName **1.0.2**, signed with the local verification keystore |
+| StrongBox | - | **NOT RUN** - the emulator has no StrongBox |
+
+### Defects found by this run and fixed
+
+Three defects were found *while verifying* the 1.0.2 changes; they are fixed
+and covered by tests:
+
+1. **The vault could fail to open**: `KeystoreKeyManager.strongBoxGenerationMarker`
+   read a file that legitimately does not exist (first run, a wiped `keys/`
+   directory), raising `FileNotFoundException` inside `ensureKey()`. The marker
+   is a hint, never a proof, so a missing marker now means "not reported".
+2. **A rotation failure could kill the process**: the JNI bridge returned a
+   null array on error. A null return with a pending exception is legal on
+   paper, but the ART interpreter dereferences the return before the caller
+   can look at it - a SIGSEGV inside `GenericJniMethodEnd`. Allocating a
+   sentinel *before* the throw was itself the next crash (CheckJNI aborts a
+   JNI allocation with a pending exception). The bridge now allocates first,
+   throws second, and never returns null.
+3. **The release instrumentation was broken**: R8 dropped the nested data
+   classes and the gallery/archive members that the instrumented tests address
+   directly (the test APK has no mapping file). `proguard-instrumentation-rules.pro`
+   keeps them for the instrumentation-friendly release build only; the shipping
+   artifact stays lean.

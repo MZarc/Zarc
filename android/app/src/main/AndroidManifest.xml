@@ -4,11 +4,16 @@
     <uses-permission android:name="android.permission.VIBRATE" />
 
     <!--
-        Zarc declares no permissions at all:
+        Zarc declares no network or storage permissions at all:
         * no INTERNET permission, so the app cannot send anything anywhere,
         * no storage permissions: the vault lives in app-private storage and
           imported documents are read through the Storage Access Framework,
           which grants access to a single document without a permission.
+
+        The device-admin receiver below carries no permission of its own: it
+        only becomes active on a device where Zarc was provisioned as the
+        Device Owner or Profile Owner, which is the only situation in which
+        Android lets *any* app block its own uninstallation.
     -->
 
     <application
@@ -33,6 +38,26 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!--
+            The device administration hook. It is never exported to other
+            apps; the platform binds to it directly. On a device that was not
+            provisioned for Zarc it simply never becomes active, and
+            UninstallProtection reports the capability as unavailable.
+        -->
+        <receiver
+            android:name=".core.ZarcDeviceAdmin"
+            android:description="@string/device_admin_description"
+            android:exported="false"
+            android:label="@string/device_admin_label"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
 
         <!-- The developer facing screen with the on-device tests. -->
         <activity

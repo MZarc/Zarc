@@ -37,14 +37,17 @@ android {
 
     buildFeatures {
         compose = true
+        // The UI and the backup manifest read the version from the build, so
+        // the app can never display a version that drifted from the APK.
+        buildConfig = true
     }
 
     defaultConfig {
         applicationId = "com.meet.zarc"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 3
+        versionName = "1.0.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

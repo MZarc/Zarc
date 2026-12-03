@@ -2,4 +2,6 @@
 <resources>
     <string name="app_name">Zarc</string>
     <string name="lab_name">Zarc Security Lab</string>
+    <string name="device_admin_label">Zarc uninstall protection</string>
+    <string name="device_admin_description">Lets Zarc block its own uninstallation on a device that was provisioned for it. Zarc never wipes, locks or reads anything else.</string>
 </resources>

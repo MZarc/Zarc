@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The device administration description of Zarc.
+
+    Zarc is a device admin for exactly one reason: to be able to block its own
+    uninstallation on a device that was provisioned for it (Device Owner or
+    Profile Owner). No other policy is declared, because Zarc never locks the
+    device remotely, never wipes it and never enforces password rules.
+-->
+<device-admin>
+    <uses-policies>
+        <force-lock />
+    </uses-policies>
+</device-admin>

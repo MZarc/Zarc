@@ -77,6 +77,31 @@ class GalleryActivity : FragmentActivity() {
     private var appLockedState by mutableStateOf(false)
     private var isAppInRecents by mutableStateOf(false)
 
+    /** The passphrase of a backup, held until the user picks its destination. */
+    private var pendingBackupPassphrase: CharArray? = null
+
+    /** The destination picker that chooses where a new backup is written. */
+    private val createBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri: Uri? ->
+        val passphrase = pendingBackupPassphrase
+        pendingBackupPassphrase = null
+        if (uri != null && passphrase != null) {
+            viewModel.createBackup(uri, passphrase)
+        } else {
+            passphrase?.fill('\u0000')
+        }
+    }
+
+    /** The document picker that reads a backup back in. */
+    private val openBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.setRestoreSource(uri)
+        }
+    }
+
     // System Photo Picker with multi-select support (Samsung Gallery / Android Photo Picker)
     private val pickVisualMediaLauncher = registerForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(),
@@ -108,6 +133,27 @@ class GalleryActivity : FragmentActivity() {
             )
         } catch (e: Exception) {
             openMultipleDocsLauncher.launch(arrayOf("image/*", "video/*"))
+        }
+    }
+
+    /** Ask the user where to write the backup, then write it there. */
+    private fun launchCreateBackup(passphrase: CharArray) {
+        pendingBackupPassphrase?.fill('\u0000')
+        pendingBackupPassphrase = passphrase
+        try {
+            createBackupLauncher.launch(viewModel.backupFileName())
+        } catch (e: Exception) {
+            pendingBackupPassphrase = null
+            viewModel.message("the backup destination could not be chosen: ${e.message}")
+        }
+    }
+
+    /** Ask the user for the backup document to restore. */
+    private fun launchOpenBackup() {
+        try {
+            openBackupLauncher.launch(arrayOf("*/*"))
+        } catch (e: Exception) {
+            viewModel.message("the backup file could not be picked: ${e.message}")
         }
     }
 
@@ -145,6 +191,14 @@ class GalleryActivity : FragmentActivity() {
                     }
                 }
 
+                // A restore of a backup that carries a private area re-wraps
+                // its subkey with this device's authentication bound key.
+                LaunchedEffect(state.privateGateWrapPending) {
+                    if (state.privateGateWrapPending) {
+                        wrapRestoredPrivateKey()
+                    }
+                }
+
                 Box(Modifier.fillMaxSize()) {
                     Box(
                         modifier = Modifier
@@ -157,6 +211,8 @@ class GalleryActivity : FragmentActivity() {
                             onImportPrivate = { launchPicker(isPrivate = true) },
                             onOpenWith = ::openWith,
                             onUnlockPrivate = ::unlockPrivateArea,
+                            onCreateBackup = ::launchCreateBackup,
+                            onPickBackupToRestore = ::launchOpenBackup,
                         )
                     }
 
@@ -302,6 +358,11 @@ class GalleryActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         isAppInRecents = false
+        // The recycle bin expires on the clock, not on an action: an app that
+        // stayed alive (or the phone that stayed locked) for days must still
+        // shred the items that reached their 30 days. A refresh is also what
+        // keeps the "days left" tags honest.
+        viewModel.refresh()
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
             window.decorView.setRenderEffect(null)
         }
@@ -426,6 +487,27 @@ class GalleryActivity : FragmentActivity() {
             viewModel.selectTab(GalleryTab.PRIVATE)
             return
         }
+        // Check the platform before anything is created: a missing biometric
+        // enrollment is the user's problem to fix, not a vault failure, and the
+        // old flow asked for an authentication that could never happen.
+        when (BiometricManager.from(this)
+            .canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)) {
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> {
+                viewModel.message(
+                    "Enroll a fingerprint or a face in the device settings first: " +
+                        "the Private Vault key is created with it",
+                )
+                return
+            }
+            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE,
+            BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE -> {
+                viewModel.message(
+                    "This device has no biometric sensor available, " +
+                        "so the Private Vault cannot be protected",
+                )
+                return
+            }
+        }
         try {
             val gate = PrivateGate(this)
             if (!gate.ensureKey()) {
@@ -523,6 +605,58 @@ class GalleryActivity : FragmentActivity() {
             } finally {
                 legacyKey.fill(0)
             }
+        }
+    }
+
+    /**
+     * Re-wrap the private key of a restored backup with this device's key.
+     *
+     * The device bound gate cannot travel inside a backup, so the restore
+     * asks for a fresh authentication and creates the gate for the subkey the
+     * backup released. The restore itself only commits after this succeeded.
+     */
+    private fun wrapRestoredPrivateKey() {
+        val subkey = viewModel.takePendingPrivateSubkey()
+        if (subkey == null) {
+            viewModel.cancelRestore()
+            viewModel.message("the private area of the backup could not be recovered")
+            return
+        }
+        try {
+            val gate = PrivateGate(this)
+            if (!gate.ensureKey()) {
+                subkey.fill(0)
+                viewModel.cancelRestore()
+                viewModel.message(
+                    "The Private Vault requires an enrolled fingerprint or face; " +
+                        "the key could not be created on this device",
+                )
+                return
+            }
+            val cipher = gate.beginWrap()
+            promptPrivateKey(
+                cipher,
+                "Protect Private Vault",
+                onFailure = {
+                    subkey.fill(0)
+                    viewModel.cancelRestore()
+                },
+            ) { authorized ->
+                try {
+                    val wrapped = gate.finishWrap(authorized, subkey)
+                    viewModel.onPrivateGateWrapped(wrapped, subkey.copyOf())
+                } catch (error: Exception) {
+                    viewModel.cancelRestore()
+                    viewModel.message("The private area could not be protected: ${error.message}")
+                } finally {
+                    subkey.fill(0)
+                }
+            }
+        } catch (t: Throwable) {
+            subkey.fill(0)
+            viewModel.cancelRestore()
+            android.util.Log.e("Zarc", "wrapRestoredPrivateKey error", t)
+            viewModel.message("Error protecting the private area: ${t.message}")
         }
     }
 

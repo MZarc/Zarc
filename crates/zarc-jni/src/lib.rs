@@ -593,38 +593,73 @@ pub extern "system" fn Java_com_zarc_vault_core_ZarcNative_nativeArchiveExtractC
 }
 
 /// Turn a byte array result into a Java byte array.
+///
+/// The error path returns an empty array instead of a null reference: a null
+/// return with a pending exception is legal on paper, but the ART interpreter
+/// dereferences the return on some devices before the caller can look at it,
+/// which turns an ordinary failure into a SIGSEGV inside
+/// `GenericJniMethodEnd`. The sentinel is allocated *before* the exception is
+/// raised, because allocating through a JNIEnv with a pending exception is
+/// itself illegal and aborts under CheckJNI.
 fn finish_bytes(
     env: &mut JNIEnv,
     result: std::thread::Result<Result<jbyteArray, String>>,
 ) -> jbyteArray {
+    let failed = match &result {
+        Ok(Ok(_)) => None,
+        Ok(Err(message)) => Some(message.clone()),
+        Err(panic) => Some(panic_message_ref(panic)),
+    };
+    if let Some(message) = failed {
+        let fallback = env
+            .new_byte_array(0)
+            .map(|array| array.into_raw())
+            .unwrap_or(std::ptr::null_mut());
+        throw(env, &message);
+        return fallback;
+    }
     match result {
         Ok(Ok(value)) => value,
-        Ok(Err(message)) => {
-            throw(env, &message);
-            std::ptr::null_mut()
-        }
-        Err(panic) => {
-            throw(env, &panic_message(panic));
-            std::ptr::null_mut()
-        }
+        _ => std::ptr::null_mut(),
     }
 }
 
 /// Turn an integer-array result into a Java integer array.
+///
+/// The error path returns a *valid* array whose second element reports
+/// "this call did not complete" instead of a null reference. A null return
+/// with a pending exception is legal on paper, but the ART interpreter
+/// dereferences the return value on some devices before the caller can look
+/// at it, which turns an ordinary failure into a SIGSEGV inside
+/// `GenericJniMethodEnd`. The sentinel is allocated *before* the exception is
+/// raised: allocating through a JNIEnv with a pending exception is illegal and
+/// aborts under CheckJNI. The caller either sees the thrown exception, or - if
+/// the throw itself failed - the sentinel, and neither case can take the
+/// process down.
 fn finish_int_array(
     env: &mut JNIEnv,
     result: std::thread::Result<Result<jintArray, String>>,
 ) -> jintArray {
+    let failed = match &result {
+        Ok(Ok(_)) => None,
+        Ok(Err(message)) => Some(message.clone()),
+        Err(panic) => Some(panic_message_ref(panic)),
+    };
+    if let Some(message) = failed {
+        let fallback = match env.new_int_array(2) {
+            Ok(array) => {
+                let sentinel = [0 as jint, -1 as jint];
+                let _ = env.set_int_array_region(&array, 0, &sentinel);
+                array.into_raw()
+            }
+            Err(_) => std::ptr::null_mut(),
+        };
+        throw(env, &message);
+        return fallback;
+    }
     match result {
         Ok(Ok(value)) => value,
-        Ok(Err(message)) => {
-            throw(env, &message);
-            std::ptr::null_mut()
-        }
-        Err(panic) => {
-            throw(env, &panic_message(panic));
-            std::ptr::null_mut()
-        }
+        _ => std::ptr::null_mut(),
     }
 }
 
@@ -645,6 +680,11 @@ fn finish_bool(env: &mut JNIEnv, result: std::thread::Result<Result<bool, String
 
 /// Render a panic payload as a message.
 fn panic_message(panic: Box<dyn std::any::Any + Send>) -> String {
+    panic_message_ref(&panic)
+}
+
+/// Render a panic payload that is still borrowed by the caller.
+fn panic_message_ref(panic: &Box<dyn std::any::Any + Send>) -> String {
     let detail = panic
         .downcast_ref::<&str>()
         .map(|s| (*s).to_string())

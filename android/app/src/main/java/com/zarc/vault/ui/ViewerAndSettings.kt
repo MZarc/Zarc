@@ -101,6 +101,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.mutableIntStateOf
@@ -129,6 +130,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.zarc.vault.BuildConfig
+import com.zarc.vault.gallery.BinRetention
 import com.zarc.vault.gallery.GalleryRepository
 import com.zarc.vault.gallery.MediaItem
 import com.zarc.vault.ui.theme.ZarcPalette
@@ -279,8 +282,9 @@ fun ViewerScreen(
             exit = fadeOut() + slideOutVertically { it },
         ) {
             val now = System.currentTimeMillis()
-            val daysPassed = ((now - currentItem.deletedAt) / (24L * 60 * 60 * 1000L)).toInt()
-            val daysLeft = maxOf(0, 30 - daysPassed)
+            // Read the retention rule from the same place the shredder does, so
+            // the label can never claim days that the vault still holds.
+            val daysLeft = BinRetention.daysLeft(currentItem.deletedAt, now)
             val deletedAtFormatted = if (currentItem.deletedAt > 0L) repository.formatDate(currentItem.deletedAt) else "Recently"
             Column(
                 modifier = Modifier
@@ -1993,12 +1997,23 @@ fun PrivateVaultGuideDialog(onDismiss: () -> Unit) {
  * developer tools.
  */
 @Composable
-fun SettingsScreen(state: GalleryUiState, viewModel: GalleryViewModel) {
+fun SettingsScreen(
+    state: GalleryUiState,
+    viewModel: GalleryViewModel,
+    onCreateBackup: (CharArray) -> Unit = {},
+    onPickBackupToRestore: () -> Unit = {},
+) {
     var showStealthGuide by remember { mutableStateOf(false) }
     var showPrivateVaultGuide by remember { mutableStateOf(false) }
     var showKeyRotationDialog by remember { mutableStateOf(false) }
     var showEmptyBinDialog by remember { mutableStateOf(false) }
+    var showBackupPassphrase by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    // The version comes from the build, so it can never drift from the APK
+    // again; the debug suffix is not interesting for the user.
+    val displayedVersion = remember {
+        BuildConfig.VERSION_NAME.substringBefore("-debug")
+    }
 
     if (showPrivateVaultGuide) {
         PrivateVaultGuideDialog(onDismiss = { showPrivateVaultGuide = false })
@@ -2006,6 +2021,99 @@ fun SettingsScreen(state: GalleryUiState, viewModel: GalleryViewModel) {
 
     if (showStealthGuide) {
         StealthGuideDialog(onDismiss = { showStealthGuide = false })
+    }
+
+    // The backup passphrase, typed before the destination is chosen.
+    if (showBackupPassphrase) {
+        PassphraseDialog(
+            title = "Encrypt this backup",
+            message = "Choose a passphrase you can remember: it is the only thing that " +
+                "can open this backup again. Zarc stores no copy of it.",
+            confirmLabel = "Choose where to save",
+            confirmPassphrase = true,
+            onDismiss = { showBackupPassphrase = false },
+            onConfirm = { passphrase ->
+                showBackupPassphrase = false
+                onCreateBackup(passphrase)
+            },
+        )
+    }
+
+    // The passphrase of the backup document the user picked.
+    state.restoreSourceUri?.let { source ->
+        PassphraseDialog(
+            title = "Open this backup",
+            message = "Enter the passphrase this backup was created with. " +
+                "Nothing changes until you confirm the restore.",
+            confirmLabel = "Open the backup",
+            onDismiss = viewModel::clearRestoreSource,
+            onConfirm = { passphrase ->
+                viewModel.inspectRestore(source, passphrase)
+            },
+        )
+    }
+
+    // The confirmation of the replacement, once the backup has proven itself.
+    state.pendingRestoreSummary?.let { summary ->
+        val scope = if (summary.hasPrivate) {
+            "${summary.publicItems} items and ${summary.privateItems} private items"
+        } else {
+            "${summary.publicItems} items"
+        }
+        AlertDialog(
+            onDismissRequest = viewModel::cancelRestore,
+            icon = {
+                Icon(
+                    imageVector = ZarcIcons.Restore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            },
+            title = { Text("Replace the vault with this backup?") },
+            text = {
+                Column {
+                    Text(
+                        text = "The backup holds $scope, created " +
+                            "${viewModel.repository.formatDate(summary.createdAt)}.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = if (state.hasVaultData) {
+                            "Everything in the vault right now is erased and replaced by the " +
+                                "backup. This cannot be undone."
+                        } else {
+                            "The empty vault on this device is filled with the backup. " +
+                                "This cannot be undone."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (summary.hasPrivate) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "The private area asks for your fingerprint once more, " +
+                                "to be re-wrapped for this device.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = viewModel::confirmRestore,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text("Erase and restore")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::cancelRestore) { Text("Keep my vault") }
+            },
+        )
     }
 
     if (showKeyRotationDialog) {
@@ -2370,6 +2478,216 @@ fun SettingsScreen(state: GalleryUiState, viewModel: GalleryViewModel) {
             }
         }
 
+        // Encrypted Backup & Restore — the answer to an uninstall
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                ),
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .background(
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                    CircleShape,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = ZarcIcons.Backup,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "Encrypted Backup & Restore",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "A copy of the vault that survives outside this app",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    // The flaw this feature closes: the sandbox, and with it
+                    // the whole vault, is deleted with the app.
+                    if (state.hasVaultData && state.lastBackupAt == null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(12.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = ZarcIcons.Info,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "No backup yet",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "Uninstalling Zarc - or clearing its app data - " +
+                                        "permanently deletes every item in this vault. " +
+                                        "Create an encrypted backup now and keep it somewhere " +
+                                        "you trust.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Backup status", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = state.lastBackupAt?.let {
+                                    "Last backup: ${viewModel.repository.formatDate(it)}"
+                                } ?: "No encrypted backup has been created",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (state.lastBackupAt == null) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                    )
+
+                    Button(
+                        onClick = { showBackupPassphrase = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(imageVector = ZarcIcons.Backup, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Create encrypted backup",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    OutlinedButton(
+                        onClick = {
+                            ZarcHaptics.click(context)
+                            onPickBackupToRestore()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(imageVector = ZarcIcons.RestoreBackup, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Restore from a backup",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    Text(
+                        text = "The backup file is fully encrypted with your passphrase " +
+                            "(Argon2id + XChaCha20-Poly1305) and is written wherever you " +
+                            "choose through the system file picker. The private area is " +
+                            "included only while it is unlocked.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 12.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                    )
+
+                    // The boundary of what any app can promise about its own
+                    // removal. Uninstall blocking needs Device Owner
+                    // provisioning; blocking a data wipe is not possible at all.
+                    Text(
+                        text = "If the app itself is removed",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    )
+                    Spacer(Modifier.height(8.dp))
+
+                    if (state.uninstallProtectionAvailable) {
+                        SettingsToggle(
+                            title = "Block uninstall of Zarc",
+                            subtitle = "This device is provisioned for Zarc (device owner), " +
+                                "so Android allows the uninstall to be blocked",
+                            checked = state.uninstallProtectionEnabled,
+                            onCheckedChange = viewModel::setUninstallProtectionEnabled,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "This blocks the uninstall only. No app - including a " +
+                                "device owner - can block \"clear app data\" or a factory " +
+                                "reset, which is exactly why the encrypted backup above " +
+                                "is the real protection.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text(
+                                    text = "Uninstall protection is not available on this device",
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "Android only lets an enterprise-provisioned " +
+                                        "device owner block an app's uninstallation, and no " +
+                                        "app at all can block \"clear app data\" or a " +
+                                        "factory reset. Your media survives those through " +
+                                        "one thing only: an encrypted backup kept outside " +
+                                        "the app. Create one and keep it somewhere safe.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Ultra-premium Luxury Developer Credit Pill
         item {
             LuxuryCreditPill(
@@ -2413,7 +2731,7 @@ fun SettingsScreen(state: GalleryUiState, viewModel: GalleryViewModel) {
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Zarc v1.0.0",
+                    text = "Zarc v$displayedVersion",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                 )

@@ -570,34 +570,24 @@ class GalleryRepository(private val context: Context) {
     }
 
     /**
-     * Remove expired binned items from one already-loaded index.
-     *
-     * The metadata is saved before any ciphertext is deleted.
-     */
-    private fun purgeExpired(index: VaultIndex): Int {
-        val now = System.currentTimeMillis()
-        val expired = index.items.filter {
-            it.isDeleted && it.deletedAt > 0L && (now - it.deletedAt >= BIN_EXPIRATION_MILLIS)
-        }
-        if (expired.isEmpty()) return 0
-        val expiredIds = expired.map { it.id }.toSet()
-        index.items.removeAll { it.id in expiredIds }
-        saveIndex(index)
-        expiredIds.forEach { id ->
-            File(binDir, id).delete()
-            File(binDir, "$id.blob").delete()
-            File(objectsDir, id).delete()
-            File(thumbsDir, "$id.blob").delete()
-        }
-        return expired.size
-    }
-
-    /**
      * Permanently delete items that have been in the recycle bin for 30 or more days.
      * Returns the count of purged items.
      */
     @Synchronized
     fun purgeExpiredBinnedItems(): Int = purgeExpired(loadIndex())
+
+    /**
+     * The same automatic purge for the private recycle bin.
+     *
+     * The private items carry their own `deletedAt`; without this they stayed
+     * in the bin forever, and the "0 days left" tag kept pointing at items
+     * that should already have been shredded.
+     */
+    @Synchronized
+    fun purgeExpiredPrivateBinnedItems(): Int {
+        val key = unlockedPrivateKey ?: return 0
+        return purgeExpired(loadPrivateIndex(key), key)
+    }
 
     /** Load the index once and purge expired binned items from that copy. */
     @Synchronized
@@ -605,6 +595,55 @@ class GalleryRepository(private val context: Context) {
         val index = loadIndex()
         purgeExpired(index)
         return index
+    }
+
+    /**
+     * Load the private index once and purge its expired binned items.
+     *
+     * The private index is sealed with the unlocked subkey, so this can only
+     * run while the private area is open. Unlocking the area therefore always
+     * removes the items that expired while it was locked.
+     */
+    @Synchronized
+    fun loadPrivateIndexAndPurgeExpired(key: ByteArray): VaultIndex {
+        val index = loadPrivateIndex(key)
+        purgeExpired(index, key)
+        return index
+    }
+
+    /**
+     * Remove expired binned items from one already-loaded index.
+     *
+     * The metadata is saved before any ciphertext is deleted.
+     */
+    private fun purgeExpired(index: VaultIndex, privateKey: ByteArray? = null): Int {
+        val now = System.currentTimeMillis()
+        val expired = index.items.filter { it.isDeleted && BinRetention.isExpired(it.deletedAt, now) }
+        if (expired.isEmpty()) return 0
+        val expiredIds = expired.map { it.id }.toSet()
+        index.items.removeAll { it.id in expiredIds }
+        if (privateKey != null) {
+            savePrivateIndex(privateKey, index)
+        } else {
+            saveIndex(index)
+        }
+        expiredIds.forEach { id ->
+            when (privateKey) {
+                null -> {
+                    File(binDir, id).delete()
+                    File(binDir, "$id.blob").delete()
+                    File(objectsDir, id).delete()
+                    File(thumbsDir, "$id.blob").delete()
+                }
+                else -> {
+                    File(privateBinDir, id).delete()
+                    File(privateBinDir, "$id.blob").delete()
+                    File(privateObjectsDir, id).delete()
+                    File(privateThumbsDir, "$id.blob").delete()
+                }
+            }
+        }
+        return expired.size
     }
 
     /** Empty the recycle bin. */
@@ -1321,7 +1360,13 @@ class GalleryRepository(private val context: Context) {
     }
 
     companion object {
-        /** 30 days in milliseconds for the recycle bin expiration timer. */
-        const val BIN_EXPIRATION_MILLIS = 30L * 24 * 60 * 60 * 1000L
+        /**
+         * 30 days in milliseconds for the recycle bin expiration timer.
+         *
+         * Kept as the companion alias of [BinRetention.RETENTION_MILLIS]: the
+         * shredder, the private shredder and the countdown labels must never
+         * disagree about what "30 days" means.
+         */
+        const val BIN_EXPIRATION_MILLIS: Long = BinRetention.RETENTION_MILLIS
     }
 }

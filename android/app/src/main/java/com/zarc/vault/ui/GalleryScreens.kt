@@ -39,6 +39,9 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -75,6 +78,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -92,6 +96,8 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
@@ -121,6 +127,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.widthIn
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.zarc.vault.gallery.Album
+import com.zarc.vault.gallery.BinRetention
 import com.zarc.vault.gallery.GalleryRepository
 import com.zarc.vault.gallery.MediaItem
 import com.zarc.vault.gallery.VaultIndex
@@ -136,6 +143,9 @@ private val FloatingBarGap = 12.dp
 
 /** How much scroll room the content leaves under the floating bar. */
 private val FloatingBarRoom = 136.dp
+
+/** The shortest backup passphrase the app accepts. */
+private const val MIN_BACKUP_PASSPHRASE = 8
 
 /** Write a count with the right noun. */
 internal fun plural(count: Int, noun: String): String =
@@ -180,6 +190,8 @@ fun GalleryApp(
     onImportPrivate: () -> Unit = onImport,
     onOpenWith: (MediaItem) -> Unit,
     onUnlockPrivate: () -> Unit,
+    onCreateBackup: (CharArray) -> Unit = {},
+    onPickBackupToRestore: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var optionsOpen by remember { mutableStateOf(false) }
@@ -307,9 +319,19 @@ fun GalleryApp(
                     when (targetTab) {
                         GalleryTab.PHOTOS -> PhotosScreen(state, viewModel)
                         GalleryTab.ALBUMS -> AlbumsScreen(state, viewModel)
-                        GalleryTab.PRIVATE -> PrivateScreen(state, viewModel, onUnlockPrivate)
+                        GalleryTab.PRIVATE -> PrivateScreen(
+                            state = state,
+                            viewModel = viewModel,
+                            onUnlock = onUnlockPrivate,
+                            onImportPrivate = onImportPrivate,
+                        )
                         GalleryTab.BIN -> BinScreen(state, viewModel)
-                        GalleryTab.SETTINGS -> SettingsScreen(state, viewModel)
+                        GalleryTab.SETTINGS -> SettingsScreen(
+                            state = state,
+                            viewModel = viewModel,
+                            onCreateBackup = onCreateBackup,
+                            onPickBackupToRestore = onPickBackupToRestore,
+                        )
                         GalleryTab.ARCHIVE -> ArchiveScreen(
                             onBack = { viewModel.selectTab(GalleryTab.PHOTOS) },
                             viewModel = viewModel,
@@ -463,6 +485,7 @@ fun GalleryApp(
             onDismiss = { optionsOpen = false },
             onImport = onImport,
             onUnlockPrivate = onUnlockPrivate,
+            onImportPrivate = onImportPrivate,
             onNewAlbum = {
                 optionsOpen = false
                 newAlbum = true
@@ -1254,10 +1277,9 @@ fun MediaGrid(
                         val item = entry.item
                         val selected = item.id in selection
                         val daysLeftBadge = if (item.isDeleted && item.deletedAt > 0L) {
-                            val now = System.currentTimeMillis()
-                            val daysPassed = ((now - item.deletedAt) / (24L * 60 * 60 * 1000L)).toInt()
-                            val daysLeft = maxOf(0, 30 - daysPassed)
-                            "${daysLeft}d left"
+                            // The same rule the shredder applies, so an item is
+                            // never labelled "0d left" while it still exists.
+                            "${BinRetention.daysLeft(item.deletedAt, System.currentTimeMillis())}d left"
                         } else null
 
                         Box(
@@ -1854,7 +1876,32 @@ fun PrivateScreen(
     state: GalleryUiState,
     viewModel: GalleryViewModel,
     onUnlock: () -> Unit,
+    onImportPrivate: () -> Unit = onUnlock,
 ) {
+    // The first visit explains what the setup will do *before* the platform
+    // biometric prompt appears: a system prompt the user did not expect reads
+    // as a bug, an explanation reads as a feature.
+    var showSetupIntro by remember { mutableStateOf(false) }
+    var showGuide by remember { mutableStateOf(false) }
+
+    if (showGuide) {
+        PrivateVaultGuideDialog(onDismiss = { showGuide = false })
+    }
+
+    if (showSetupIntro) {
+        PrivateSetupIntroDialog(
+            onDismiss = { showSetupIntro = false },
+            onContinue = {
+                showSetupIntro = false
+                onUnlock()
+            },
+            onLearnMore = {
+                showSetupIntro = false
+                showGuide = true
+            },
+        )
+    }
+
     when {
         !state.privateAvailable -> Column(
             modifier = Modifier
@@ -1873,24 +1920,30 @@ fun PrivateScreen(
             Text("Private Vault", style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Hidden, double-encrypted vault protected by hardware biometrics.",
+                text = "A hidden, double-encrypted area that only opens with your " +
+                    "fingerprint or face.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "This vault is bound to your device's biometrics. " +
-                    "Removing every biometric or resetting the device makes it unrecoverable.",
+                text = "Set it up in two steps: your biometrics create a hardware " +
+                    "key that never leaves the device, and that key wraps the vault " +
+                    "key of this area.",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.error,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
-            Spacer(Modifier.height(24.dp))
-            Button(onClick = onUnlock) {
+            Spacer(Modifier.height(20.dp))
+            Button(onClick = { showSetupIntro = true }) {
                 Icon(ZarcIcons.Shield, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text("Set up Private Vault")
+            }
+            Spacer(Modifier.height(8.dp))
+            TextButton(onClick = { showGuide = true }) {
+                Text("How does it work?")
             }
         }
 
@@ -1947,12 +2000,24 @@ fun PrivateScreen(
             }
         }
 
-        state.privateItems.isEmpty() -> Column(Modifier.fillMaxSize()) {
+        state.privateItems.isEmpty() -> Column(
+            modifier = Modifier.fillMaxSize(),
+        ) {
             EmptyState(
                 title = "Private vault is empty",
                 subtitle = "Confidential photos moved here are secured behind hardware biometrics.",
                 icon = ZarcIcons.Shield,
             )
+            Button(
+                onClick = onImportPrivate,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(bottom = 24.dp),
+            ) {
+                Icon(ZarcIcons.Import, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Import into Private Vault")
+            }
         }
 
         else -> Column(Modifier.fillMaxSize()) {
@@ -1975,6 +2040,207 @@ fun PrivateScreen(
             )
         }
     }
+}
+
+/**
+ * The first-visit explanation of the Private Vault setup.
+ *
+ * Shown before the platform biometric prompt: the user learns what is about
+ * to be created on the device, and only then confirms it.
+ */
+@Composable
+fun PrivateSetupIntroDialog(
+    onDismiss: () -> Unit,
+    onContinue: () -> Unit,
+    onLearnMore: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = ZarcIcons.Shield,
+                contentDescription = null,
+                tint = ZarcPalette.privateArea,
+            )
+        },
+        title = { Text("Set up the Private Vault") },
+        text = {
+            Column {
+                Text(
+                    text = "Zarc creates a key inside this device's secure hardware. " +
+                        "That key can only be used after your fingerprint or face " +
+                        "is recognised, and it never leaves the device.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "Two things are stored, both encrypted:",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "• a random key that encrypts only your private media, and",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    text = "• a copy of that key, wrapped by the hardware key.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "The next screen asks for your fingerprint. Nothing is " +
+                        "uploadable or shared: the private area opens only here, " +
+                        "on this device, with your biometrics.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "If you ever remove every biometric or reset the device, " +
+                        "the private media cannot be opened again.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                Spacer(Modifier.height(12.dp))
+                TextButton(onClick = onLearnMore) {
+                    Text("Learn how it works first")
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onContinue) {
+                Icon(ZarcIcons.Lock, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Set up now")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Not now") }
+        },
+    )
+}
+
+/**
+ * The passphrase dialog of the encrypted backup.
+ *
+ * The passphrase is the only thing that can re-open a backup: there is no
+ * reset, no hint and no copy of it anywhere. Two fields make a typo visible
+ * while the backup is being created.
+ */
+@Composable
+fun PassphraseDialog(
+    title: String,
+    message: String? = null,
+    confirmLabel: String = "Continue",
+    destructive: Boolean = false,
+    confirmPassphrase: Boolean = false,
+    onDismiss: () -> Unit,
+    onConfirm: (CharArray) -> Unit,
+) {
+    var passphrase by remember { mutableStateOf("") }
+    var confirmation by remember { mutableStateOf("") }
+    var revealed by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+
+    val mismatch = confirmPassphrase && passphrase != confirmation
+    val tooShort = passphrase.length < MIN_BACKUP_PASSPHRASE
+    val enabled = !tooShort && !mismatch
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(ZarcIcons.Lock, contentDescription = null) },
+        title = { Text(title) },
+        text = {
+            Column {
+                message?.let {
+                    Text(it, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(12.dp))
+                }
+                OutlinedTextField(
+                    value = passphrase,
+                    onValueChange = { passphrase = it },
+                    label = { Text("Backup passphrase") },
+                    singleLine = true,
+                    visualTransformation = if (revealed) {
+                        androidx.compose.ui.text.input.VisualTransformation.None
+                    } else {
+                        androidx.compose.ui.text.input.PasswordVisualTransformation()
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Password,
+                        imeAction = androidx.compose.ui.text.input.ImeAction.Next,
+                    ),
+                    trailingIcon = {
+                        IconButton(onClick = { revealed = !revealed }) {
+                            Icon(
+                                imageVector = if (revealed) {
+                                    ZarcIcons.Visibility
+                                } else {
+                                    ZarcIcons.VisibilityOff
+                                },
+                                contentDescription = if (revealed) "Hide" else "Show",
+                            )
+                        }
+                    },
+                    isError = tooShort && passphrase.isNotEmpty(),
+                    supportingText = if (tooShort && passphrase.isNotEmpty()) {
+                        { Text("At least $MIN_BACKUP_PASSPHRASE characters") }
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (confirmPassphrase) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = confirmation,
+                        onValueChange = { confirmation = it },
+                        label = { Text("Repeat the passphrase") },
+                        singleLine = true,
+                        visualTransformation = if (revealed) {
+                            androidx.compose.ui.text.input.VisualTransformation.None
+                        } else {
+                            androidx.compose.ui.text.input.PasswordVisualTransformation()
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Password,
+                            imeAction = androidx.compose.ui.text.input.ImeAction.Done,
+                        ),
+                        isError = mismatch && confirmation.isNotEmpty(),
+                        supportingText = if (mismatch && confirmation.isNotEmpty()) {
+                            { Text("The two passphrases differ") }
+                        } else {
+                            null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    ZarcHaptics.click(context)
+                    onConfirm(passphrase.toCharArray())
+                    passphrase = ""
+                    confirmation = ""
+                },
+                enabled = enabled,
+                colors = if (destructive) {
+                    ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    )
+                } else {
+                    ButtonDefaults.buttonColors()
+                },
+            ) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }
 
 /** The recycle bin. */
@@ -2061,6 +2327,7 @@ private fun OptionsSheet(
     onImport: () -> Unit,
     onUnlockPrivate: () -> Unit,
     onNewAlbum: () -> Unit,
+    onImportPrivate: () -> Unit = onImport,
 ) {
     ZarcSheet(onDismiss = onDismiss) {
         when (state.tab) {
@@ -2233,6 +2500,15 @@ private fun OptionsSheet(
                             onClick = {
                                 viewModel.lockPrivateArea()
                                 onDismiss()
+                            },
+                        )
+                        SheetAction(
+                            icon = ZarcIcons.Import,
+                            title = "Import into Private Vault",
+                            subtitle = "Add pictures and videos behind the biometric gate",
+                            onClick = {
+                                onDismiss()
+                                onImportPrivate()
                             },
                         )
                         SheetAction(
@@ -2627,6 +2903,13 @@ fun NameDialog(
 }
 
 /** A dialog that lists the albums. */
+/**
+ * The album chooser.
+ *
+ * Every row is centred - the platform dialog keeps its own centred title and
+ * button alignment, the list matches it - so the dialog reads as one block
+ * instead of a title in the middle and names pinned to the left edge.
+ */
 @Composable
 fun AlbumPickerDialog(
     title: String,
@@ -2636,7 +2919,13 @@ fun AlbumPickerDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        title = {
+            Text(
+                text = title,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
         text = {
             LazyColumn(Modifier.height(280.dp)) {
                 items(albums) { album ->
@@ -2646,8 +2935,13 @@ fun AlbumPickerDialog(
                             .clickable { onPick(album.id) }
                             .padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
                     ) {
-                        Text(album.name, style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            text = album.name,
+                            style = MaterialTheme.typography.bodyLarge,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
                     }
                 }
             }
@@ -2925,12 +3219,23 @@ fun DateTimeDialog(
 }
 
 /** A beautiful full-screen loader overlay for vault operations. */
+/**
+ * The progress modal shown while the vault is working.
+ *
+ * It is a real dialog window, so it sits centred on the screen no matter
+ * which section called it, and its text is centred with it. The operation
+ * cannot be cancelled by tapping outside or pressing back.
+ */
 @Composable
 fun BeautifulLoader(visible: Boolean, message: String? = null) {
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(),
-        exit = fadeOut(),
+    if (!visible) return
+    Dialog(
+        onDismissRequest = {},
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+        ),
     ) {
         Box(
             modifier = Modifier
@@ -2961,6 +3266,8 @@ fun BeautifulLoader(visible: Boolean, message: String? = null) {
                     Text(
                         text = "Zarc Vault",
                         style = MaterialTheme.typography.titleMedium,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
@@ -2968,6 +3275,7 @@ fun BeautifulLoader(visible: Boolean, message: String? = null) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }

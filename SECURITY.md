@@ -43,12 +43,15 @@ If you discover a security vulnerability, weakness in the cryptographic implemen
 - **Data Tampering & Truncation**: Poly1305 message authentication tags are verified per 64 KiB chunk. Any bit-flip, truncated block, or reordered stream causes an immediate authentication failure (fail-closed).
 - **Steganographic Disguise Security**: Disguised polyglot archives use **Argon2id** (memory-hard KDF) with byte-level metadata stripping (EXIF, GPS, camera serials removed in native Rust) before authenticated packaging.
 - **Network Exfiltration**: ZARC strictly omits `android.permission.INTERNET`. The application has zero network sockets and is incapable of transmitting data off-device.
+- **Accidental Data Loss (Uninstall / Clear Data)**: The vault lives in app-private storage and dies with the app, so Zarc ships an **encrypted local backup**: one file written through the Storage Access Framework to a location the user chooses. It carries the objects and sealed metadata byte-for-byte (already ciphertext), plus the master key and the private subkey wrapped with a passphrase-derived Argon2id key and a witness that proves the recovered key is the genuine master key. A restore stages everything first and only replaces the vault after an explicit confirmation, so a wrong passphrase or a damaged file can never destroy the live vault.
 
 ### What is Outside the Threat Model:
 - **Compromised Operating System / Root Exploits**: A device compromised by rootkit malware or kernel exploits can monitor system RAM or hook application processes during active viewing.
 - **Malware Running Inside Active Memory**: Malware with root or debugger privileges that attaches to the ZARC process while unlocked.
 - **Operating System Interceptions**: Plaintext screenshots or screen recordings captured by compromised OS software while an image is being displayed on screen.
 - **External Copies**: Media that was left unencrypted in public camera rolls (`DCIM/`), cloud backups, or messaging cache directories prior to import into Zarc.
+- **Forgotten Backup Passphrases**: An encrypted backup has no account, no recovery address and no backdoor; a passphrase that is lost is data that is gone.
+- **Deliberate Removal of the App**: Android lets the user remove *any* app, and no application can block "clear app data" or a factory reset — not even an enterprise Device Owner, whose only extra power is blocking the *uninstall* itself. Zarc therefore ships uninstall blocking that is surfaced exclusively where the platform grants it, and states the boundary in the settings screen rather than pretending to protection it cannot deliver. The encrypted backup outside the sandbox is the real answer to app removal.
 
 ---
 

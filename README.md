@@ -159,14 +159,26 @@ flowchart TD
 
 ### 4. 30-Day Encrypted Recycle Bin
 - **Retention Countdown**: Soft-deleted files track remaining retention days (`29d left`, `today`).
-- **Automatic Permanent Shredding**: Media past 30 days is automatically overwritten and purged from disk.
-- **Full Preview & Restore**: Preview binned photos full-screen and restore them to the active vault with a single tap.
+- **Automatic Permanent Shredding**: Media past 30 days is overwritten and purged from disk — in the normal bin *and* in the private bin, evaluated on every app start, on every return to the foreground and whenever a bin is opened, so the countdown is never a label lying about retained data.
+- **Full Preview & Restore**: Preview binned photos full-screen and restore them to the active vault with a single tap (restarting the 30-day window from scratch).
 
 ### 5. Modern Midnight OLED Architecture & Design
 - **True OLED Black Background**: Optimized for battery efficiency and high-contrast viewing on AMOLED screens.
 - **Hairline Tactile Borders**: 1dp subtle gradient boundaries eliminate visual noise.
 - **Offline Typography**: Bundled Google Fonts Andika rendered completely offline with zero web font fetching.
 - **Tactile Haptic Feedback**: Subtle vibration cues for navigation, selection toggles, long presses, and gestures.
+
+### 6. Encrypted Backup & Restore
+- **Survives an Uninstall**: `noBackupFilesDir` is the most private place in the sandbox — and the sandbox dies with the app. The backup writes a copy of the whole vault *outside* it, through the system file picker, to Downloads, an SD card or any folder the user chooses.
+- **Passphrase-Wrapped Keys, Never Stored**: the backup contains the vault master key wrapped by an Argon2id key derived from the backup passphrase (the same envelope format the recovery feature uses), plus a witness that proves the unwrapped key is the real master key. A wrong passphrase cannot produce a usable key, and no copy of the passphrase is kept anywhere.
+- **Private Area Included**: while the Private Vault is unlocked, its subkey is wrapped with the same passphrase and travels with the backup; on restore it is re-wrapped for the new device behind one fresh biometric authentication.
+- **Fail-Safe Restore**: the backup is first staged inside the sandbox and only the summary is shown ("this backup holds 42 items, created …"). Nothing is erased until the user confirms; a backup that fails to open — wrong passphrase, truncated download, foreign file — leaves the live vault byte-for-byte untouched.
+- **Persistent Warning**: the Settings screen shows a red warning until a first backup exists, because uninstalling the app or clearing its data permanently deletes the vault otherwise.
+
+### 7. Uninstall Protection — and Its Honest Limit
+- **Blocking the Uninstall** is possible **only** on a device that was provisioned for Zarc as Device Owner (or Profile Owner): Android then allows the uninstall to be blocked through the device policy manager, and the Settings screen shows that switch only where it truly works.
+- **"Clear app data" cannot be blocked by anyone.** No API exists — for a device owner or any other app — that stops the user, a cleaner app or a factory reset from wiping an app's data. Any app that claims otherwise would be security theater.
+- The Settings screen states this plainly instead of showing a switch that cannot deliver. The encrypted backup is the mechanism that actually protects the media when the app itself goes away.
 
 ---
 

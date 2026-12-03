@@ -273,8 +273,19 @@ class KeystoreKeyManager(context: Context) {
      * lives in the StrongBox. The marker only records *how* the key was
      * created; it never claims a level the platform did not report.
      */
+    /**
+     * Read the marker that records how the key was generated.
+     *
+     * The marker is a *hint*, never a proof: the platform's own report is what
+     * the user is shown. A missing marker must not fail the key: it is absent
+     * on a first run, and it is absent whenever the key survived something
+     * that removed the app's files (a partial restore, a manual clean-up, a
+     * device that kept the Keystore entry while the sandbox was cleared).
+     * Reading it unconditionally turned all of those into a vault that could
+     * not be opened at all.
+     */
     private fun strongBoxGenerationMarker(): Boolean =
-        markerFile.readText().trim() == "strongbox"
+        markerFile.isFile && markerFile.readText().trim() == "strongbox"
 
     private fun setStrongBoxGenerationMarker(strongBox: Boolean) {
         markerFile.parentFile?.mkdirs()
