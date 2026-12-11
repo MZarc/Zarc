@@ -18,7 +18,7 @@
 [![Network](https://img.shields.io/badge/Network-0%25%20Offline%20(Air--Gapped)-success?style=for-the-badge)](#why-zarc-is-not-a-normal-gallery)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue?style=for-the-badge)](LICENSE)
 
-[Why Zarc Differs](#-why-zarc-is-not-a-normal-gallery) • [Disguised Polyglot Archives](#-project-zarc--disguised-polyglot-photo-archives) • [Cryptographic Architecture](#-cryptographic-architecture) • [Vault Capabilities](#-vault-capabilities-in-depth) • [Repository Structure](#-repository-structure) • [Building](#-building-and-verification)
+[Why Zarc Differs](#-why-zarc-is-not-a-normal-gallery) • [Disguised Polyglot Archives](#-project-zarc--disguised-polyglot-photo-archives) • [Cryptographic Architecture](#-cryptographic-architecture) • [Vault Capabilities](#-vault-capabilities-in-depth) • [File Explorer](#-zarc-file-explorer) • [Repository Structure](#-repository-structure) • [Building](#-building-and-verification)
 
 </div>
 
@@ -188,8 +188,15 @@ flowchart TD
 
 ### 9. Zarc in the Share Sheet, and `.zrc` Containers
 - **Share into Zarc from any app**: Zarc appears in the system share sheet for images and videos. Anything shared into it is encrypted straight into the vault and the *gallery* — no picker, no confirmation, and the app never opens. If the gallery is already on screen, it appears there immediately.
-- **`.zrc` containers**: turn pictures and videos into a single `.zrc` file that no gallery, viewer or scanner on the phone can open — the bytes are an authenticated Zarc container, not media. Zarc opens it with one tap, because the container key is an application secret, and the same file opens in any Zarc install, on any device.
-- **A file manager for them**: grant one folder and every `.zrc` below it is listed, with sizes and dates; open any of them, or open a file directly through the system picker if it lives elsewhere.
+- **`.zrc` containers**: turn pictures and videos into a single `.zrc` file that no gallery, viewer or scanner on the phone can open — the bytes are an authenticated Zarc container, not media. Each `.zrc` holds one media item, sealed with the vault's container key. Zarc opens it with one tap, and the same file opens in any Zarc install on any device — `.zrc` containers are portable, never device-bound, and readable only by Zarc.
+- **Zarc File Explorer** — a dedicated file manager for `.zrc` containers, reachable from the gallery menu. It mirrors the vault gallery's own UI exactly:
+  - **Top bar**: back button top-left, **"Zarc File Explorer"** title, a one-tap **refresh scan** button, and a 3-dots overflow menu. The granted folder's location shows right under the title (tap to change it).
+  - **Date-header grid**: every `.zrc` is a cell with its name and a thumbnail, grouped by capture month. A fast scrollbar with a date pill scrolls long libraries.
+  - **Create (FAB)**: a floating action button at bottom-end picks images or videos from the system picker and encrypts each into its own `.zrc` inside the granted folder.
+  - **3-dots overflow menu**: **Open a `.zrc` file** (pick one container from anywhere on the phone), **Choose folder** (grant/re-grant the folder Zarc watches), and **Scan for new files** (rescan the granted folder).
+  - **Swipe-to-select**: long-press a cell to arm the sweep, then drag across the grid — every cell crossed toggles into or out of the selection. The pressed cell decides the direction (press an unselected cell → sweep adds; press a selected cell → sweep removes), so a sweep can never un-select what it merely crosses. A fast swipe that outruns the event stream still covers the whole rectangle it covered; resting against an edge scrolls and keeps sweeping.
+  - **Selection bar** (appears only while something is selected): **Export** (decrypts the selection next to the containers), **Delete** (removes the containers from the folder), and **Info** (type, size, created date, "readable by Zarc only").
+  - **Viewer**: opens any `.zrc` full-screen with the vault's own chrome — close button, file name, size/page/type line, and an overflow menu offering **Details**, **Open in split window**, **Open with another app** (decrypted copy handed to another app), and **Delete**. A **MiniRoll** carousel at the bottom shows every container in the current set, the current one enlarged and outlined, and a tap jumps to it. **Split view** shows two containers side by side with independent paging, a floating divider, and a MiniRoll in each pane. Plain swipes page to next/previous; pinch only zooms once the image is scaled past touch slop, so a plain drag always turns the page.
 
 ---
 
