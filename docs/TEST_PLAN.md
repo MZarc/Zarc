@@ -216,6 +216,7 @@ Beyond the core suite above, the on-device tests cover:
 | `GalleryInstrumentedTest` | The media stays encrypted, the index and the thumbnails stay sealed, the recycle bin only moves ciphertext, albums work, and a master-key rotation leaves every object readable |
 | `RecycleBinRetentionTest` | The 30-day promise: an item at 30 days is shredded (objects *and* thumbnails, normal **and** private bin), an item inside its window is kept, and restoring an item restarts the window |
 | `BackupInstrumentedTest` | The backup survives a wiped sandbox *and* a lost Keystore key and restores every item; a wrong passphrase, a truncated backup and a foreign file leave the vault byte-for-byte untouched; device-bound key material never travels inside a backup |
+| `ShareIntakeInstrumentedTest` | Media shared into Zarc with an `ACTION_SEND` intent lands in the encrypted gallery without the gallery being opened |
 | `ArchiveInstrumentedTest` | The polyglot archive round trip, including the gallery viewer extraction |
 | `RecoveryInstrumentedTest` | The passphrase recovery envelope re-opens the vault after the Keystore key is lost |
 | `KeystoreProbeTest` | The platform reports the protection level it actually provides |

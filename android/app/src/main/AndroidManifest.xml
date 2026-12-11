@@ -60,6 +60,42 @@
         </receiver>
 
         <!-- The developer facing screen with the on-device tests. -->
+
+        <!--
+            The Zarc entry point of the system share sheet: media shared into
+            Zarc from any app is encrypted into the vault and the gallery
+            without opening the app. The theme is invisible, because the only
+            thing the user sees is the share sheet closing and the toast.
+        -->
+        <activity
+            android:name=".ui.ShareIntakeActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/share_intake_label"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+        </activity>
         <activity
             android:name=".ui.SecurityLabActivity"
             android:exported="false"

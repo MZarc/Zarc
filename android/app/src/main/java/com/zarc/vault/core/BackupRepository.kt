@@ -5,6 +5,7 @@ import android.net.Uri
 import com.zarc.vault.keystore.KeystoreFailure
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -92,6 +93,35 @@ class BackupRepository(
         }
     }
 
+    /**
+     * Walk the frames of a written backup and check that they tile the file.
+     *
+     * One sequential pass over the members, without decrypting anything: it
+     * proves the container can be read back entry by entry to its exact end.
+     * A backup that fails this check is deleted, because a silently damaged
+     * backup is worse than no backup.
+     */
+    private fun verifyFraming(written: () -> InputStream) {
+        written().use { input ->
+            val reader = BackupContainer.read(input)
+            var entry = reader.next()
+            var members = 0
+            while (entry != null) {
+                if (entry.name.isEmpty()) {
+                    throw IOException("the backup holds an unnamed member")
+                }
+                val sink = java.io.ByteArrayOutputStream()
+                reader.copyTo(entry, sink)
+                if (sink.size().toLong() != entry.length) {
+                    throw IOException("the backup member ${entry.name} is incomplete")
+                }
+                members += 1
+                entry = reader.next()
+            }
+            if (members == 0) throw IOException("the backup holds no members")
+        }
+    }
+
     /** What a finished backup produced. */
     data class Result(
         val fileCount: Int,
@@ -121,6 +151,12 @@ class BackupRepository(
         val passphraseBytes = options.passphrase.toPassphraseBytes()
         val vmk = vault.vaultMasterKey()
         val privateKey = options.privateSubkey
+        // The container key of the `.zrc` files the user already has:
+        // without it a restore would orphan every container on disk.
+        val containerKey = vault.containerKeyBytes()
+        // The build file lives in the sandbox and is removed in every exit
+        // path: the destination only ever receives a verified backup.
+        val built = File(vault.workDir, "backup-build-${System.currentTimeMillis()}.zcbk")
         try {
             val manifest = JSONObject().apply {
                 put("format", BackupContainer.VERSION)
@@ -134,37 +170,98 @@ class BackupRepository(
             val manifestSealed = ZarcNative.nativeSealBlob(vmk, manifest.toString().toByteArray())
             val vmkEnvelope = ZarcNative.nativeCreateRecoveryEnvelope(vmk, passphraseBytes)
             val witness = ZarcNative.nativeCreateRecoveryWitness(vmk)
+            val containerEnvelope = containerKey?.let {
+                ZarcNative.nativeCreateRecoveryEnvelope(it, passphraseBytes)
+            }
             val privateEnvelope = privateKey?.let {
                 ZarcNative.nativeCreateRecoveryEnvelope(it, passphraseBytes)
             }
 
-            val stream: OutputStream = contentResolver.openOutputStream(target)
-                ?: throw IOException("the chosen destination could not be opened for writing")
+            // Build in the sandbox first, then hand the destination a finished, verified
+            // file. Writing the frames straight into a Storage Access Framework
+            // stream leaves the container's integrity at the mercy of that
+            // stream, and a backup is the one artifact that must never be
+            // silently damaged.
+            // Build in the sandbox first, then hand the destination a finished, verified
+            // file. Writing the frames straight into a Storage Access Framework
+            // stream leaves the container's integrity at the mercy of that
+            // stream, and a backup is the one artifact that must never be
+            // silently damaged.
             var written = 0L
             var files = 0
-            stream.use { output ->
+            built.outputStream().use { output ->
                 val writer = BackupContainer.write(output)
                 writer.write("manifest.blob", manifestSealed)
                 writer.write("keys/vmk.zarc", vmkEnvelope)
                 writer.write("keys/vmk.witness", witness)
                 if (privateEnvelope != null) writer.write("keys/private.zarc", privateEnvelope)
+                if (containerEnvelope != null) writer.write("keys/zrc.zarc", containerEnvelope)
 
                 for (file in collectVaultFiles()) {
                     val name = "vault/${relativeName(file)}"
                     onProgress("Backing up ${file.name}…")
-                    written += writer.write(name, file.length(), file.inputStream())
+                    // Snapshot first, then frame the snapshot: reading the
+                    // length and the bytes of the live vault in two steps is a
+                    // race with anything that writes the vault, and a backup
+                    // that is off by one byte is unusable at restore time.
+                    val snapshot = File(vault.workDir, "backup-snapshot-$files.tmp")
+                    file.copyTo(snapshot, overwrite = true)
+                    try {
+                        written += writer.write(name, snapshot.length(), snapshot.inputStream())
+                    } finally {
+                        snapshot.delete()
+                    }
                     files += 1
                 }
             }
+
+            // A backup that cannot walk its own frames is not a backup. One
+            // sequential pass over the members turns a silent corruption into
+            // a failed backup, before the user's copy is ever touched.
+            verifyFraming { built.inputStream() }
+
+            val destination: OutputStream = when (target.scheme) {
+                "file" -> FileOutputStream(File(target.path ?: error("a file uri has no path")))
+                else -> contentResolver.openOutputStream(target)
+                    ?: throw IOException("the chosen destination could not be opened for writing")
+            }
+            destination.use { output ->
+                var delivered = 0L
+                built.inputStream().use { input ->
+                    val buffer = ByteArray(COPY_BUFFER_BYTES)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                        delivered += read
+                    }
+                }
+                output.flush()
+                if (delivered != built.length()) {
+                    throw IOException(
+                        "the destination accepted $delivered of ${built.length()} bytes; " +
+                            "the backup was not written completely",
+                    )
+                }
+            }
+
+            // Read the destination back: a backup is the one artifact that
+            // must never be silently damaged, and the copy is the last place
+            // anything could still go wrong.
+            verifyFraming { contentResolver.openInputStream(target) ?: throw IOException("the finished backup could not be read back") }
             return Result(
                 fileCount = files,
-                bytesWritten = written,
+                bytesWritten = built.length(),
                 includedPrivate = privateKey != null,
                 suggestedName = defaultBackupName(),
             )
         } finally {
             passphraseBytes.fill(0)
             vmk.fill(0)
+            containerKey?.fill(0)
+            // The build file is scratch: a verified copy is at the
+            // destination, and the sandbox copy is a second thing to lose.
+            built.delete()
         }
     }
 
@@ -213,6 +310,10 @@ class BackupRepository(
      */
     fun prepareRestore(source: Uri, passphrase: CharArray): PreparedRestore {
         val passphraseBytes = passphrase.toPassphraseBytes()
+        // A copy outlives this function: the container envelope of a `.zrc`
+        // backup uses the same passphrase, and it is adopted at commit time.
+        stagedPassphrase?.fill(0)
+        stagedPassphrase = passphraseBytes.copyOf()
         resetStaging()
         try {
             val stream: InputStream = contentResolver.openInputStream(source)
@@ -258,6 +359,8 @@ class BackupRepository(
             }
         } catch (t: Throwable) {
             resetStaging()
+            stagedPassphrase?.fill(0)
+            stagedPassphrase = null
             throw t
         } finally {
             passphraseBytes.fill(0)
@@ -291,8 +394,31 @@ class BackupRepository(
         for (name in listOf("vmk.recovery", "vmk.witness", "vmk.next")) {
             File(vault.keysDirectory(), name).delete()
         }
+        // 5. The `.zrc` container key travels as its own envelope, so the
+        //    containers already on the user's storage keep opening.
+        adoptContainerKey()
         resetStaging()
+        stagedPassphrase?.fill(0)
+        stagedPassphrase = null
     }
+
+    /** Re-wrap the container key of the backup with this device's Keystore key. */
+    private fun adoptContainerKey() {
+        val envelope = File(stagingDir, "keys/zrc.zarc")
+        if (!envelope.isFile) return
+        val passphrase = stagedPassphrase ?: return
+        val key = ZarcNative.nativeOpenRecoveryEnvelope(envelope.readBytes(), passphrase)
+        vault.restoreContainerKey(key)
+    }
+
+    /**
+     * The backup passphrase, kept while a restore is staged.
+     *
+     * The container envelope uses the same passphrase as the master key
+     * envelope, and the staged restore holds the unwrapped master key in
+     * memory - so the passphrase has to survive until the commit completes.
+     */
+    private var stagedPassphrase: ByteArray? = null
 
     /** True when the live vault holds anything a backup could lose. */
     fun hasStoredData(): Boolean = vault.hasStoredObjects()
@@ -405,6 +531,10 @@ class BackupRepository(
 
     private companion object {
         const val MIN_PASSPHRASE_BYTES = 8
+        const val COPY_BUFFER_BYTES = 64 * 1024
+
+        /** The version of the app that writes the backup; never hardcoded. */
+        val APP_VERSION_NAME: String get() = BuildConfig.VERSION_NAME.substringBefore("-debug")
     }
 }
 

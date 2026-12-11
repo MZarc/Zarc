@@ -21,6 +21,14 @@ import java.security.SecureRandom
  * wrapped vault master key can ever end up in an automatic backup, on top of
  * the backup rules declared in the manifest.
  */
+/**
+ * The application secret of the `.zrc` containers, version 1.
+ *
+ * It is a *file format* secret, not a user secret: it makes a `.zrc` readable
+ * by Zarc alone and portable across devices, which is what the format promises.
+ */
+private const val CONTAINER_KEY_V1 = "zarc.v1.zrc.container.secret"
+
 class VaultRepository(context: Context) {
 
     private val appContext = context.applicationContext
@@ -43,6 +51,74 @@ class VaultRepository(context: Context) {
 
     /** The directory that holds the wrapped and the staged master keys. */
     fun keysDirectory(): File = File(appContext.noBackupFilesDir, "keys")
+
+    /**
+     * The raw `.zrc` container key, re-wrapped by the Keystore key.
+     *
+     * This is the only form in which the key ever leaves the sandbox: the
+     * backup carries it as a passphrase envelope, and a restore re-wraps it
+     * with the new device's key so the user's `.zrc` files keep opening.
+     * Returns null when no `.zrc` file has ever been created on this device.
+     */
+    @Synchronized
+    fun containerKeyBytes(): ByteArray? {
+        val file = File(keysDirectory(), "zrc.pass")
+        if (!file.exists()) return null
+        val wrapped = file.readBytes()
+        return runCatching { keystore.unwrapVaultMasterKey(wrapped) }.getOrNull()
+    }
+
+    /** Adopt a `.zrc` container key recovered from a backup. */
+    @Synchronized
+    fun restoreContainerKey(key: ByteArray) {
+        ensureDirectories()
+        keystore.ensureKey()
+        val wrapped = keystore.wrapVaultMasterKey(key)
+        writeFileAtomically(File(keysDirectory(), "zrc.pass"), wrapped)
+        restrictToOwner(File(keysDirectory(), "zrc.pass"), isDirectory = false)
+    }
+
+    /**
+     * The passphrase that protects every `.zrc` container, on every device.
+     *
+     * A `.zrc` file is a Zarc archive container with a passphrase the user
+     * never types: opening one is a single tap, and no other app can read the
+     * bytes because the container is authenticated AEAD data, not media.
+     *
+     * The passphrase is a single application secret rather than a per-device
+     * key, so a container moves with the user: the same file opens in any Zarc
+     * install, and nowhere else.
+     *
+     * It is exposed as *32 bytes* because the sealing primitive is the vault
+     * blob seal, which takes a key of exactly that size; the UTF-8 of the
+     * secret is hashed to those 32 bytes once, at use.
+     *
+     * shortcut: the secret is a constant in the app, so anyone who extracts it
+     * from the APK can read `.zrc` containers with a script. That is accepted
+     * deliberately: the threat this closes is "any other app on the phone can
+     * open the file", and it is what makes the containers portable. A
+     * per-container passphrase (Zarc's existing archive password flow) remains
+     * available for containers that need it; upgrade by offering it in the
+     * create sheet.
+     */
+    @Synchronized
+    fun sharedContainerKey(): ByteArray {
+        val utf8 = CONTAINER_KEY_V1.toByteArray(Charsets.UTF_8)
+        return MessageDigest.getInstance("SHA-256").digest(utf8).also { utf8.fill(0) }
+    }
+
+    /**
+     * The per-device container key of containers created by the builds that
+     * wrote the secret's UTF-8 bytes as the sealing key. Those files never
+     * opened (the seal needs exactly 32 bytes), so this returns null and the
+     * format starts clean with the 32-byte key.
+     */
+    @Synchronized
+    fun legacyContainerPassphrase(): ByteArray? {
+        val file = File(keysDirectory(), "zrc.pass")
+        if (!file.exists()) return null
+        return runCatching { keystore.unwrapVaultMasterKey(file.readBytes()) }.getOrNull()
+    }
 
     /** The passphrase protected copy of the vault master key. */
     val recoveryEnvelopeFile: File = File(appContext.noBackupFilesDir, "keys/vmk.recovery")

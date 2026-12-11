@@ -149,6 +149,12 @@ data class GalleryUiState(
     val uninstallProtectionEnabled: Boolean = false,
     /** Whether this device can block the uninstall of the app at all. */
     val uninstallProtectionAvailable: Boolean = false,
+    /** Whether the `.zrc` container hub is open. */
+    val zrcHubOpen: Boolean = false,
+    /** The folder the `.zrc` browser was granted, as its string uri. */
+    val zrcFolderUri: String? = null,
+    /** Items waiting for the private unlock that authorises their move. */
+    val pendingPrivateMoveIds: List<String> = emptyList(),
 ) {
     /** The items of the roll after the filter and the search. */
     val roll: List<MediaItem>
@@ -257,6 +263,21 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     /** The gallery data. */
     val repository = GalleryRepository(application)
 
+    /**
+     * The single safety net for every gallery action.
+     *
+     * Repository calls fail for ordinary reasons: the private area is locked,
+     * an index is unreadable, a destination is read-only, the disk is full.
+     * Those failures used to escape the coroutine and end the process, which
+     * is how "move to private" could crash the app. Everything launched from
+     * this view model now routes through here, so a failure becomes a message
+     * and a cleared loader instead of a crash.
+     */
+    private val actionErrorHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, error ->
+        _state.value = _state.value.copy(busy = false, busyMessage = null)
+        message("the action failed: ${error.message ?: error::class.simpleName}")
+    }
+
     /** The encrypted backup of the vault, written outside the app sandbox. */
     private val backup = BackupRepository(application, repository.vault)
 
@@ -278,13 +299,22 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 .takeIf { it > 0L },
             uninstallProtectionEnabled = preferences.getBoolean("security.uninstall_block", false),
             uninstallProtectionAvailable = uninstallProtection.status().canBlockUninstall,
+            zrcFolderUri = preferences.getString("zrc.folder", null),
         ),
     )
     /** The observable state. */
     val state: StateFlow<GalleryUiState> = _state.asStateFlow()
 
     init {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(actionErrorHandler + Dispatchers.IO) {
+            runCatching {
+                // Media shared into Zarc from another app's share sheet is
+                // imported without opening the gallery; a gallery that is
+                // already on screen learns about it here.
+                IntakeBus.intakes.collect { refresh() }
+            }
+        }
+        viewModelScope.launch(actionErrorHandler + Dispatchers.IO) {
             runCatching {
                 // Re-assert the uninstall block on every start: an update or a
                 // re-provisioning can clear it, and the user's choice must
@@ -302,7 +332,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     /** Reload the index from the vault. Also automatically purges items in bin >= 30 days. */
     fun refresh() {
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val index = repository.loadIndexAndPurgeExpired()
@@ -518,7 +548,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val ids = current.selection
         if (ids.isEmpty()) return
         val isPrivate = current.tab == GalleryTab.PRIVATE
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             val result = withContext(Dispatchers.IO) {
                 runCatching { repository.renameItems(ids, name, isPrivate) }
             }
@@ -536,7 +566,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val ids = current.selection
         if (ids.isEmpty()) return
         val isPrivate = current.tab == GalleryTab.PRIVATE
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             val result = withContext(Dispatchers.IO) {
                 runCatching { repository.setTakenAt(ids, timestamp, isPrivate) }
             }
@@ -557,7 +587,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         val favorite = !current.selectionAllFavorite
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             val result = withContext(Dispatchers.IO) {
                 runCatching { repository.setFavorite(current.selection, favorite) }
             }
@@ -585,7 +615,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             message("favourites are only available outside the private area")
             return
         }
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             val result = withContext(Dispatchers.IO) {
                 runCatching { repository.setFavorite(listOf(item.id), favorite) }
             }
@@ -597,7 +627,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun renameSelectionFor(ids: Collection<String>, name: String, isPrivate: Boolean) {
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             val result = withContext(Dispatchers.IO) {
                 runCatching { repository.renameItems(ids, name, isPrivate) }
             }
@@ -609,7 +639,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun setTakenAtFor(ids: Collection<String>, timestamp: Long, isPrivate: Boolean) {
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             val result = withContext(Dispatchers.IO) {
                 runCatching { repository.setTakenAt(ids, timestamp, isPrivate) }
             }
@@ -670,7 +700,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     /** Move a single item that is open in the viewer into the bin. */
     fun binItem(item: MediaItem) {
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             withContext(Dispatchers.IO) {
                 if (item.isPrivate) {
                     repository.movePrivateToBin(listOf(item.id))
@@ -694,7 +724,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     /** Import a document into the vault. */
     fun import(uri: Uri, albumId: String = VaultIndex.ALBUM_NONE, isPrivate: Boolean = false) {
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             _state.value = _state.value.copy(busy = true, busyMessage = "Encrypting and storing media...")
             val result = withContext(Dispatchers.IO) {
                 runCatching { repository.import(uri, albumId, isPrivate) }
@@ -708,7 +738,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     /** Import multiple documents into the vault. */
     fun importMultiple(uris: List<Uri>, albumId: String = VaultIndex.ALBUM_NONE, isPrivate: Boolean = false) {
         if (uris.isEmpty()) return
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             _state.value = _state.value.copy(busy = true, busyMessage = "Importing 1 of ${uris.size}...")
             var count = 0
             withContext(Dispatchers.IO) {
@@ -728,7 +758,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     /** Import synthetic sample media. */
     fun importSamples(count: Int = 12) {
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             _state.value = _state.value.copy(busy = true, busyMessage = "Generating $count sample items...")
             val result = withContext(Dispatchers.IO) {
                 runCatching { repository.importSamples(count) }
@@ -741,7 +771,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     /** Create an album. */
     fun createAlbum(name: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             withContext(Dispatchers.IO) { repository.createAlbum(name) }
             refresh()
         }
@@ -749,7 +779,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     /** Rename an album. */
     fun renameAlbum(albumId: String, name: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             withContext(Dispatchers.IO) { repository.renameAlbum(albumId, name) }
             refresh()
         }
@@ -757,7 +787,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     /** Delete an album. */
     fun deleteAlbum(albumId: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             withContext(Dispatchers.IO) { repository.deleteAlbum(albumId) }
             refresh()
         }
@@ -766,7 +796,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     /** Move the selected items into an album. */
     fun moveSelectionToAlbum(albumId: String) {
         val ids = _state.value.selection.toList()
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             _state.value = _state.value.copy(busy = true, busyMessage = "Moving to album...")
             withContext(Dispatchers.IO) { repository.moveToAlbum(ids, albumId) }
             clearSelection()
@@ -778,7 +808,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     /** Move the selected items into the recycle bin. */
     fun moveSelectionToBin() {
         val ids = _state.value.selection.toList()
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             _state.value = _state.value.copy(busy = true, busyMessage = "Moving to recycle bin...")
             withContext(Dispatchers.IO) { repository.moveToBin(ids) }
             clearSelection()
@@ -790,7 +820,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     /** Restore the selected items from the recycle bin. */
     fun restoreSelection() {
         val ids = _state.value.selection.toList()
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             _state.value = _state.value.copy(busy = true, busyMessage = "Restoring items...")
             withContext(Dispatchers.IO) { repository.restoreFromBin(ids) }
             clearSelection()
@@ -802,7 +832,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     /** Delete the selected items permanently. */
     fun deleteSelectionForever() {
         val ids = _state.value.selection.toList()
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             _state.value = _state.value.copy(busy = true, busyMessage = "Permanently deleting...")
             withContext(Dispatchers.IO) { repository.deleteForever(ids) }
             clearSelection()
@@ -813,7 +843,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     /** Empty the recycle bin. */
     fun emptyBin() {
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             _state.value = _state.value.copy(busy = true, busyMessage = "Emptying recycle bin...")
             withContext(Dispatchers.IO) { repository.emptyBin() }
             _state.value = _state.value.copy(busy = false, busyMessage = null)
@@ -823,7 +853,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     /** Set album cover image. */
     fun setAlbumCover(albumId: String, mediaId: String?) {
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             withContext(Dispatchers.IO) { repository.setAlbumCover(albumId, mediaId) }
             refresh()
             message("Album cover updated")
@@ -833,32 +863,64 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     /** Move selected items into the private vault. */
     fun moveSelectionToPrivate() {
         val ids = _state.value.selection.toList()
-        viewModelScope.launch {
-            _state.value = _state.value.copy(busy = true, busyMessage = "Moving to Private Vault...")
-            withContext(Dispatchers.IO) { repository.moveToPrivate(ids) }
-            clearSelection()
-            _state.value = _state.value.copy(busy = false, busyMessage = null)
-            refresh()
-            message(if (ids.size == 1) "1 item moved to Private Vault" else "${ids.size} items moved to Private Vault")
+        if (ids.isEmpty()) return
+        if (!_state.value.privateUnlocked) {
+            // The private subkey only exists in memory while the area is
+            // unlocked, so moving needs one authentication - it does not need
+            // the user to go and open the private area first. The move runs
+            // the moment the unlock succeeded.
+            _state.value = _state.value.copy(pendingPrivateMoveIds = ids)
+            message("Authenticate to move the ${ids.size} item(s) into the Private Vault")
+            return
         }
+        runPrivateMove(ids)
     }
 
     /** Move single item to private vault. */
     fun moveItemToPrivate(item: MediaItem) {
-        viewModelScope.launch {
+        if (!_state.value.privateUnlocked) {
+            _state.value = _state.value.copy(pendingPrivateMoveIds = listOf(item.id))
+            message("Authenticate to move the item into the Private Vault")
+            return
+        }
+        runPrivateMove(listOf(item.id))
+    }
+
+    /** Perform the move, and only touch the selection once it succeeded. */
+    private fun runPrivateMove(ids: List<String>) {
+        viewModelScope.launch(actionErrorHandler) {
             _state.value = _state.value.copy(busy = true, busyMessage = "Moving to Private Vault...")
-            withContext(Dispatchers.IO) { repository.moveToPrivate(listOf(item.id)) }
-            closeViewer()
-            _state.value = _state.value.copy(busy = false, busyMessage = null)
-            refresh()
-            message("Moved to Private Vault")
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching { repository.moveToPrivate(ids) }
+            }
+            clearSelection()
+            _state.value = _state.value.copy(
+                busy = false,
+                busyMessage = null,
+                pendingPrivateMoveIds = emptyList(),
+            )
+            outcome.onSuccess {
+                refresh()
+                message(
+                    if (ids.size == 1) {
+                        "1 item moved to Private Vault"
+                    } else {
+                        "${ids.size} items moved to Private Vault"
+                    },
+                )
+            }.onFailure { error ->
+                message("the items could not be moved: ${error.message}")
+            }
         }
     }
+
+    /** Whether a move is waiting for the private unlock to authorise it. */
+    fun hasPendingPrivateMove(): Boolean = _state.value.pendingPrivateMoveIds.isNotEmpty()
 
     /** Move private selection to private bin. */
     fun movePrivateSelectionToBin() {
         val ids = _state.value.selection.toList()
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             _state.value = _state.value.copy(busy = true, busyMessage = "Moving to recycle bin...")
             withContext(Dispatchers.IO) { repository.movePrivateToBin(ids) }
             clearSelection()
@@ -870,7 +932,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     /** Restore private selection from private bin. */
     fun restorePrivateSelection() {
         val ids = _state.value.selection.toList()
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             _state.value = _state.value.copy(busy = true, busyMessage = "Restoring private items...")
             withContext(Dispatchers.IO) { repository.restorePrivateFromBin(ids) }
             clearSelection()
@@ -882,7 +944,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     /** Permanently delete private selection. */
     fun deletePrivateSelectionForever() {
         val ids = _state.value.selection.toList()
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             _state.value = _state.value.copy(busy = true, busyMessage = "Permanently deleting...")
             withContext(Dispatchers.IO) { repository.deletePrivateForever(ids) }
             clearSelection()
@@ -895,7 +957,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     /** Move items from private vault back to public photos. */
     fun moveSelectionOutOfPrivate() {
         val ids = _state.value.selection.toList()
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             _state.value = _state.value.copy(busy = true, busyMessage = "Moving to Photos...")
             withContext(Dispatchers.IO) { repository.moveOutOfPrivate(ids) }
             clearSelection()
@@ -907,7 +969,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     /** Re-encrypt an item with a fresh data key. */
     fun reencrypt(item: MediaItem) {
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             _state.value = _state.value.copy(busy = true, busyMessage = "Re-encrypting object...")
             val result = withContext(Dispatchers.IO) {
                 runCatching { repository.reencryptObject(item) }
@@ -920,7 +982,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     /** Rotate the vault master key. */
     fun rotateVaultMasterKey() {
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             _state.value = _state.value.copy(busy = true, busyMessage = "Rotating master key...")
             val result = withContext(Dispatchers.IO) {
                 runCatching { repository.vault.rotateVaultMasterKey() }
@@ -953,7 +1015,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     /** Unlock the private area with the key that the biometric released. */
     fun onPrivateUnlocked(key: ByteArray) {
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             _state.value = _state.value.copy(busy = true, busyMessage = "Unlocking Private Vault...")
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -969,11 +1031,17 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             result.onSuccess { index ->
                 repository.unlockedPrivateKey?.fill(0)
                 repository.unlockedPrivateKey = key
+                val pendingMove = _state.value.pendingPrivateMoveIds
                 _state.value = _state.value.copy(
                     privateIndex = index,
                     privateUnlocked = true,
-                    tab = GalleryTab.PRIVATE,
+                    tab = if (pendingMove.isNotEmpty()) _state.value.tab else GalleryTab.PRIVATE,
                 )
+                // An unlock asked for by a move: the user stays where they
+                // were, and the move runs immediately.
+                if (pendingMove.isNotEmpty()) {
+                    runPrivateMove(pendingMove)
+                }
             }.onFailure { error ->
                 key.fill(0)
                 message("the private area could not be opened: ${error.message}")
@@ -995,7 +1063,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         )
         // Deleting decrypted sessions and exports touches the disk; keep it off
         // the main thread (onStop calls this).
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(actionErrorHandler + Dispatchers.IO) {
             ArchiveVaultSessionCache.trimAndClear()
             repository.clearViewerCache()
             runCatching { repository.purgeTransientExports() }
@@ -1024,7 +1092,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     fun emptyPrivateBin() {
         val ids = _state.value.privateBinnedItems.map { it.id }
         if (ids.isEmpty()) return
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             _state.value = _state.value.copy(busy = true, busyMessage = "Emptying private bin...")
             withContext(Dispatchers.IO) { repository.deletePrivateForever(ids) }
             _state.value = _state.value.copy(busy = false, busyMessage = null)
@@ -1047,7 +1115,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     fun createBackup(target: Uri, passphrase: CharArray) {
         val privateKey = repository.unlockedPrivateKey
         val current = _state.value
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             _state.value = _state.value.copy(busy = true, busyMessage = "Encrypting the backup...")
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -1101,7 +1169,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
      * [confirmRestore], so a wrong passphrase can never destroy anything.
      */
     fun inspectRestore(source: Uri, passphrase: CharArray) {
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             _state.value = _state.value.copy(
                 restoreSourceUri = null,
                 busy = true,
@@ -1182,7 +1250,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         gateWrapped: ByteArray?,
         onCommitted: (() -> Unit)? = null,
     ) {
-        viewModelScope.launch {
+        viewModelScope.launch(actionErrorHandler) {
             _state.value = _state.value.copy(busy = true, busyMessage = "Restoring the vault...")
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -1225,6 +1293,29 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             }
         }
     }
+
+    /** Open the `.zrc` container hub (create, browse, open). */
+    fun openZrcHub() {
+        _state.value = _state.value.copy(zrcHubOpen = true)
+    }
+
+    /** Close the `.zrc` container hub. */
+    fun closeZrcHub() {
+        _state.value = _state.value.copy(zrcHubOpen = false)
+    }
+
+    /** Remember the folder the `.zrc` browser was granted, across restarts. */
+    fun setZrcFolder(treeUri: Uri?) {
+        val text = treeUri?.toString()
+        preferences.edit().apply {
+            if (text == null) remove("zrc.folder") else putString("zrc.folder", text)
+        }.apply()
+        _state.value = _state.value.copy(zrcFolderUri = text)
+    }
+
+    /** The folder the `.zrc` browser was granted last, if it still exists. */
+    fun zrcFolder(): Uri? =
+        preferences.getString("zrc.folder", null)?.let(Uri::parse)
 
     /** The albums of the current area. */
     fun albums(): List<Album> = _state.value.index.albums

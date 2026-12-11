@@ -237,6 +237,7 @@ lives in `noBackupFilesDir`, which is deleted with the app on uninstall or on
 | `keys/vmk.zarc` | the vault master key, wrapped with an Argon2id key derived from the backup passphrase (the recovery envelope format) |
 | `keys/vmk.witness` | proves that the unwrapped key really is the vault master key |
 | `keys/private.zarc` | the private subkey, wrapped with the same passphrase; only present while the private area is unlocked at backup time |
+| `keys/zrc.zarc` | the device bound container key of the `.zrc` files, wrapped with the same passphrase, so a restore keeps them openable |
 | `vault/**` | the encrypted objects, the sealed index, the sealed thumbnails and both recycle bins, byte for byte as they sit in the vault |
 
 ## What the container deliberately leaves out
@@ -261,3 +262,40 @@ A restore never edits the live vault before the backup has proven itself:
    material is moved in, the recovered master key is bound to this device's
    Keystore key, and the private subkey is wrapped behind one fresh biometric
    authentication.
+
+## Write-time guarantees
+
+A backup is written in three steps, because a damaged backup is worse than a
+missing one:
+
+1. the frames are built in the app sandbox;
+2. the finished file is read back and its frames are walked end to end
+   (each member must be present in full and tile the file exactly);
+3. only then is the file copied to the destination the user chose, and the
+   destination is read back and walked once more.
+
+Each vault file is snapshotted before it is framed: taking the length and the
+bytes of a live vault file in two steps is a race with anything that writes
+the vault, and a container that is off by one byte is unusable at restore
+time.
+
+---
+
+# The `.zrc` container
+
+A `.zrc` file is a **Zarc archive container without a JPEG carrier**: the same
+authenticated container the disguised-archive engine produces, written with
+`createAsPolyglotJpeg = false` so there is no image payload for any other app
+to recognise. To a phone gallery, a file viewer or a cloud scanner it is a
+file with the wrong magic and an unreadable payload; to Zarc it is media that
+opens with one tap.
+
+```text
+"ZARC" | format version | header length | ... the archive container
+```
+
+The container passphrase is an **application secret**, not a user secret and
+not a device secret: a container made on one phone opens in any Zarc install,
+because the secret is the same everywhere. Containers made by the build that
+used a per-device key still open on their device: the hub tries the old
+per-device key (carried in the backup as `keys/zrc.zarc`) after the shared one.

@@ -2478,6 +2478,7 @@ fun SettingsScreen(
             }
         }
 
+        // Zarc .zrc containers — media only Zarc can read, anywhere on the phone
         // Encrypted Backup & Restore — the answer to an uninstall
         item {
             Card(

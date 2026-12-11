@@ -33,6 +33,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
@@ -2674,7 +2675,7 @@ internal object ArchiveVaultSessionCache {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DecryptedGalleryViewer(
+internal fun DecryptedGalleryViewer(
     manifest: ArchiveManifestData,
     archiveFile: File,
     repository: ArchiveRepository,
@@ -2705,6 +2706,7 @@ private fun DecryptedGalleryViewer(
     }
 
     var activeViewerIndex by remember { mutableStateOf<Int?>(null) }
+    var splitView by remember { mutableStateOf(false) }
     var isExtracting by remember { mutableStateOf(false) }
 
     // Multi-Selection State for Decrypted Gallery
@@ -2874,25 +2876,38 @@ private fun DecryptedGalleryViewer(
                     }
 
                     // Extract All Button
-                    Button(
-                        onClick = { extractTreeLauncher.launch(null) },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        enabled = !isExtracting
-                    ) {
-                        if (isExtracting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(ZarcIcons.Download, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Extract all", style = MaterialTheme.typography.labelMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (manifest.objects.size > 1) {
+                            IconButton(onClick = { splitView = !splitView }) {
+                                Icon(
+                                    imageVector = ZarcIcons.Split,
+                                    contentDescription = "Split view",
+                                    tint = if (splitView) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = { extractTreeLauncher.launch(null) },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            enabled = !isExtracting
+                        ) {
+                            if (isExtracting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(ZarcIcons.Download, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Extract all", style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
                 }
@@ -3116,13 +3131,24 @@ private fun DecryptedGalleryViewer(
             exit = fadeOut(tween(180, easing = FastOutSlowInEasing)) + scaleOut(targetScale = 0.92f, animationSpec = tween(180, easing = FastOutSlowInEasing)),
         ) {
             activeViewerIndex?.let { idx ->
-                DecryptedPhotoViewer(
-                    manifest = manifest,
-                    initialIndex = idx,
-                    archiveFile = archiveFile,
-                    session = session,
-                    onClose = { activeViewerIndex = null }
-                )
+                if (splitView) {
+                    SplitArchiveViewer(
+                        manifest = manifest,
+                        topIndex = idx,
+                        bottomIndex = (idx + 1)
+                            .coerceAtMost((manifest.objects.size - 1).coerceAtLeast(0)),
+                        session = session,
+                        onClose = { splitView = false },
+                    )
+                } else {
+                    DecryptedPhotoViewer(
+                        manifest = manifest,
+                        initialIndex = idx,
+                        archiveFile = archiveFile,
+                        session = session,
+                        onClose = { activeViewerIndex = null }
+                    )
+                }
             }
         }
 
@@ -3130,6 +3156,98 @@ private fun DecryptedGalleryViewer(
             visible = isExtracting,
             message = "Extracting photo(s)...",
         )
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 7b. SPLIT VIEWER — two entries side by side, each independently swipeable
+// -----------------------------------------------------------------------------
+
+/**
+ * The container split viewer: the entry that was open on top, the next one
+ * below, and a draggable divider between them. Each pane is a pager, so the
+ * entry it shows can be changed without leaving the split, and each shows the
+ * same zoomable media the full-screen viewer uses.
+ */
+@Composable
+private fun SplitArchiveViewer(
+    manifest: ArchiveManifestData,
+    topIndex: Int,
+    bottomIndex: Int,
+    session: ArchiveSession,
+    onClose: () -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+        // The divider starts in the middle and can be dragged anywhere; the
+        // panes follow it, so the comparison keeps working in both halves.
+        var fraction by remember { mutableFloatStateOf(0.5f) }
+
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxWidth().weight(fraction.coerceIn(0.15f, 0.85f))) {
+                ArchivePane(manifest = manifest, initialIndex = topIndex, session = session)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(28.dp)
+                    .background(Color(0xCC000000))
+                    .pointerInput(Unit) {
+                        val containerHeight = size.height.toFloat().coerceAtLeast(1f)
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            fraction = (fraction + dragAmount.y / containerHeight)
+                                .coerceIn(0.15f, 0.85f)
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(48.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color.White.copy(alpha = 0.6f)),
+                )
+            }
+            Box(Modifier.fillMaxWidth().weight((1f - fraction).coerceIn(0.15f, 0.85f))) {
+                ArchivePane(manifest = manifest, initialIndex = bottomIndex, session = session)
+            }
+        }
+
+        Text(
+            text = "Split view · drag the divider · swipe a pane",
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.7f),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 40.dp),
+        )
+        TextButton(
+            onClick = onClose,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 28.dp, end = 8.dp),
+        ) {
+            Text("Close split", color = Color.White)
+        }
+    }
+}
+
+/** One pane of the split viewer: a pager over the container's entries. */
+@Composable
+private fun ArchivePane(
+    manifest: ArchiveManifestData,
+    initialIndex: Int,
+    session: ArchiveSession,
+) {
+    val pagerState = rememberPagerState(initialPage = initialIndex) { manifest.objects.size }
+    HorizontalPager(
+        state = pagerState,
+        modifier = Modifier.fillMaxSize(),
+        key = { index -> manifest.objects.getOrNull(index)?.id ?: index },
+    ) { page ->
+        val obj = manifest.objects.getOrNull(page) ?: return@HorizontalPager
+        DecryptedZoomableMedia(obj = obj, session = session, modifier = Modifier.fillMaxSize())
     }
 }
 

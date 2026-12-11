@@ -50,6 +50,7 @@ If you discover a security vulnerability, weakness in the cryptographic implemen
 - **Malware Running Inside Active Memory**: Malware with root or debugger privileges that attaches to the ZARC process while unlocked.
 - **Operating System Interceptions**: Plaintext screenshots or screen recordings captured by compromised OS software while an image is being displayed on screen.
 - **External Copies**: Media that was left unencrypted in public camera rolls (`DCIM/`), cloud backups, or messaging cache directories prior to import into Zarc.
+- **`.zrc` containers**: the container key is an application secret, so a `.zrc` file opens in any Zarc install and in no other app - a container is portable by design, and "another Zarc install" is the whole set of things that can read it.
 - **Forgotten Backup Passphrases**: An encrypted backup has no account, no recovery address and no backdoor; a passphrase that is lost is data that is gone.
 - **Deliberate Removal of the App**: Android lets the user remove *any* app, and no application can block "clear app data" or a factory reset — not even an enterprise Device Owner, whose only extra power is blocking the *uninstall* itself. Zarc therefore ships uninstall blocking that is surfaced exclusively where the platform grants it, and states the boundary in the settings screen rather than pretending to protection it cannot deliver. The encrypted backup outside the sandbox is the real answer to app removal.
 

@@ -710,3 +710,33 @@ and covered by tests:
    directly (the test APK has no mapping file). `proguard-instrumentation-rules.pro`
    keeps them for the instrumentation-friendly release build only; the shipping
    artifact stays lean.
+
+---
+
+## 10. Verification of 1.0.3 (2026-12-07)
+
+Three features, verified on device on 2026-12-07 in the same environment.
+
+| Check | Command / artifact | Result |
+|-------|--------------------|--------|
+| JVM unit tests | `gradlew :app:testDebugUnitTest` | **PASS** - 17 tests |
+| On-device tests (debug) | `gradlew :app:connectedDebugAndroidTest` | **PASS** - 49/49, including a new share-sheet intake test and the five retention tests |
+| Release APK | `android/app/build/outputs/apk/release/app-release.apk` | **PASS** - `com.meet.zarc`, versionCode 4, versionName **1.0.3**, signed with the local verification keystore |
+
+### What was built
+
+* **Swipe to select** in the roll, the albums, the private area and the bin: a long press arms the drag, the swept cells are resolved through the grid's layout information (so a fast swipe still selects the whole rectangle it covered), and resting against an edge auto-scrolls and keeps sweeping. A plain drag still scrolls, as before.
+* **Zarc in the system share sheet**: an `ACTION_SEND`/`ACTION_SEND_MULTIPLE` receiver imports shared media straight into the encrypted gallery without opening the app, and a running gallery is told about it through a process scoped flow.
+* **`.zrc` containers**: a container with no JPEG carrier, written with a device bound container key that is wrapped by the Android Keystore, derived independently of the vault master key (a rotation does not orphan containers), and carried inside the encrypted backup. The hub browses one granted folder for `.zrc` files and opens them with one tap, reusing the archive viewer.
+
+### The defect this run found (and fixed)
+
+Writing a backup's frames directly into a Storage Access Framework stream left
+the container at the mercy of that stream: the destination file carried a few
+stray bytes, the frames desynchronised, and the backup was unusable at restore
+time while the write itself reported success. A backup is now built in the
+sandbox, read back and walked frame by frame, copied to the destination, and
+the destination is read back and walked once more - so a damaged backup fails
+loudly instead of silently. Each vault file is snapshotted before it is framed,
+because taking a file's length and its bytes in two steps races with anything
+that writes the vault.

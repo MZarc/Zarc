@@ -21,7 +21,9 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
@@ -104,6 +106,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -135,6 +138,16 @@ import com.zarc.vault.ui.theme.ZarcPalette
 import java.util.Calendar
 import kotlinx.coroutines.flow.distinctUntilChanged
 
+/** How fast the grid auto-scrolls while a selection swipe rests on an edge. */
+/** How many pixels one edge-tick of a swipe-select drag scrolls the roll. */
+internal const val EDGE_SCROLL_PX = 26f
+
+/** How many columns a date header spans in the grid: the full column count. */
+internal val maxLineSpan: Int get() = 6
+
+/** The width of the fast scrollbar's hit strip, reserved from the swipe. */
+internal val ScrollBarStrip = 36.dp
+
 /** The corner radius of a media cell. */
 private val CellShape = RoundedCornerShape(8.dp)
 
@@ -143,6 +156,9 @@ private val FloatingBarGap = 12.dp
 
 /** How much scroll room the content leaves under the floating bar. */
 private val FloatingBarRoom = 136.dp
+
+/** The room the file manager's action bar keeps at the bottom of its grid. */
+internal val FileExplorerBarRoom = 88.dp
 
 /** The shortest backup passphrase the app accepts. */
 private const val MIN_BACKUP_PASSPHRASE = 8
@@ -443,7 +459,10 @@ fun GalleryApp(
                             }
                         } else null,
                         onMoveToPrivate = if (!item.isPrivate && !item.isDeleted) {
-                            { target -> viewModel.moveItemToPrivate(target) }
+                            { target ->
+                                viewModel.moveItemToPrivate(target)
+                                if (viewModel.hasPendingPrivateMove()) onUnlockPrivate()
+                            }
                         } else null,
                         onSetAsCover = if (state.albumId != null && !item.isDeleted) {
                             { target -> viewModel.setAlbumCover(state.albumId!!, target.id) }
@@ -500,6 +519,7 @@ fun GalleryApp(
                 menuOpen = false
                 viewModel.selectTab(it)
             },
+            onOpenZrcHub = viewModel::openZrcHub,
         )
     }
     if (editOpen) {
@@ -540,8 +560,12 @@ fun GalleryApp(
                 moveDialog = true
             },
             onMoveToPrivate = {
+                // The staged move asks for one authentication here; the
+                // view model runs the move the moment the unlock succeeds, so
+                // the user never has to open the private area first.
                 editOpen = false
                 viewModel.moveSelectionToPrivate()
+                if (viewModel.hasPendingPrivateMove()) onUnlockPrivate()
             },
             onMoveOutOfPrivate = {
                 editOpen = false
@@ -750,6 +774,12 @@ fun GalleryApp(
         visible = state.busy,
         message = state.busyMessage,
     )
+
+    // The `.zrc` containers sit above every tab: creating, browsing or
+    // opening one is a full-screen job.
+    if (state.zrcHubOpen) {
+        ZrcExplorerScreen(viewModel = viewModel, onClose = viewModel::closeZrcHub)
+    }
 }
 
 /** The action bar of a section; it turns into a selection bar when items are selected. */
@@ -1022,6 +1052,27 @@ private fun FloatingNavItem(
     }
 }
 
+/** The floating create button the file manager uses to add a new container. */
+@Composable
+internal fun ZrcCreateFab(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(56.dp)
+            .shadow(16.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primary)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = ZarcIcons.Add,
+            contentDescription = "Create a .zrc file",
+            tint = Color.White,
+            modifier = Modifier.size(28.dp),
+        )
+    }
+}
+
 /** The icon only import button that hovers over the roll. */
 @Composable
 private fun ImportButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
@@ -1156,6 +1207,77 @@ fun MediaGrid(
         list
     }
 
+    // ------------------------------------------------------------ swipe select
+    // A long press arms the drag and toggles the pressed cell; the finger then
+    // sweeps over the grid and toggles every cell it crosses. The swept cells
+    // are resolved through the grid's layout info rather than hit testing, so a
+    // fast swipe that outruns the event stream still toggles the whole
+    // rectangle it covered, and the row/column range keeps a diagonal sweep
+    // exact. A plain drag keeps scrolling the grid: the drag only becomes a
+    // selector after the long press, exactly like the long press of the tap.
+    val currentEntries by rememberUpdatedState(entries)
+    val currentSelection by rememberUpdatedState(selection)
+    val currentOnSelect by rememberUpdatedState(onSelectBatch)
+    val currentOnDeselect by rememberUpdatedState(onDeselectBatch)
+    val dragHandled = remember { mutableSetOf<String>() }
+    var dragAnchorRow by remember { mutableIntStateOf(-1) }
+    var dragAnchorColumn by remember { mutableIntStateOf(-1) }
+    var dragAdditive by remember { mutableStateOf(true) }
+    var lastDragPosition by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    var dragScrollDirection by remember { mutableIntStateOf(0) }
+    // The fast scrollbar owns its own gesture. When it fires, any sweep in
+    // flight is abandoned: two gestures acting on one grid is how an item used
+    // to be dragged out of the selection while the user was only scrolling.
+    var sweepCancelled by remember { mutableStateOf(false) }
+
+    fun sweptCellAt(position: androidx.compose.ui.geometry.Offset) =
+        gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+            position.x >= info.offset.x &&
+                position.x <= info.offset.x + info.size.width &&
+                position.y >= info.offset.y &&
+                position.y <= info.offset.y + info.size.height
+        }
+
+    fun applySweptCell(item: MediaItem) {
+        val id = item.id
+        if (!dragHandled.add(id)) return
+        val selected = id in currentSelection
+        if (dragAdditive) {
+            if (!selected) currentOnSelect?.invoke(listOf(id))
+        } else if (selected) {
+            currentOnDeselect?.invoke(listOf(id))
+        }
+    }
+
+    fun sweepFrom(position: androidx.compose.ui.geometry.Offset) {
+        if (sweepCancelled) return
+        val info = sweptCellAt(position) ?: return
+        val rows = minOf(dragAnchorRow, info.row)..maxOf(dragAnchorRow, info.row)
+        val columns = minOf(dragAnchorColumn, info.column)..maxOf(dragAnchorColumn, info.column)
+        gridState.layoutInfo.visibleItemsInfo
+            .filter { visible -> visible.row in rows && visible.column in columns }
+            .forEach { visible ->
+                (currentEntries.getOrNull(visible.index) as? GridEntry.Media)?.let {
+                    applySweptCell(it.item)
+                }
+            }
+    }
+
+    // Keep sweeping while the finger rests against an edge, so one long drag
+    // can cross the whole roll without lifting.
+    LaunchedEffect(dragScrollDirection) {
+        if (dragScrollDirection == 0 || sweepCancelled) return@LaunchedEffect
+        while (true) {
+            val moved = when (dragScrollDirection) {
+                -1 -> gridState.scrollBy(-EDGE_SCROLL_PX)
+                else -> gridState.scrollBy(EDGE_SCROLL_PX)
+            }
+            sweepFrom(lastDragPosition)
+            if (moved == 0f) break
+            delay(16)
+        }
+    }
+
     LaunchedEffect(gridState, entries.size, hasMore) {
         snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
             .distinctUntilChanged()
@@ -1195,7 +1317,56 @@ fun MediaGrid(
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns),
             state = gridState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    val edgeZone = EDGE_SCROLL_PX * 4f
+                    val scrollBarStripPx = ScrollBarStrip.toPx()
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { start ->
+                            // The scrollbar strip belongs to the scrollbar: a
+                            // long press there must not arm the selector.
+                            if (start.x >= size.width - scrollBarStripPx) {
+                                sweepCancelled = true
+                                return@detectDragGesturesAfterLongPress
+                            }
+                            if (sweepCancelled) return@detectDragGesturesAfterLongPress
+                            val info = sweptCellAt(start) ?: return@detectDragGesturesAfterLongPress
+                            val entry = currentEntries.getOrNull(info.index)
+                                as? GridEntry.Media ?: return@detectDragGesturesAfterLongPress
+                            dragHandled.clear()
+                            dragAnchorRow = info.row
+                            dragAnchorColumn = info.column
+                            dragAdditive = entry.item.id !in currentSelection
+                            lastDragPosition = start
+                            ZarcHaptics.longPress(context)
+                            applySweptCell(entry.item)
+                        },
+                        onDrag = { change, _ ->
+                            lastDragPosition = change.position
+                            sweepFrom(change.position)
+                            dragScrollDirection = when {
+                                change.position.y < edgeZone &&
+                                    gridState.canScrollBackward -> -1
+                                change.position.y > size.height - edgeZone &&
+                                    gridState.canScrollForward -> 1
+                                else -> 0
+                            }
+                        },
+                        onDragEnd = {
+                            dragHandled.clear()
+                            dragScrollDirection = 0
+                            // The strip is cleared only when the whole gesture
+                            // ends, so the scrollbar can take over mid-swipe.
+                            sweepCancelled = false
+                        },
+                        onDragCancel = {
+                            dragHandled.clear()
+                            dragScrollDirection = 0
+                            sweepCancelled = false
+                        },
+                    )
+                },
             contentPadding = PaddingValues(start = 2.dp, end = 2.dp, bottom = FloatingBarRoom),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1286,18 +1457,15 @@ fun MediaGrid(
                             modifier = Modifier
                                 .aspectRatio(1f)
                                 .clip(CellShape)
-                                .combinedClickable(
-                                    onClick = {
-                                        if (selection.isNotEmpty()) {
-                                            ZarcHaptics.click(context)
-                                        }
-                                        onClick(item)
-                                    },
-                                    onLongClick = {
-                                        ZarcHaptics.longPress(context)
-                                        onLongClick(item)
-                                    },
-                                ),
+                                .clickable {
+                                    // In selection mode a tap toggles. The long
+                                    // press belongs to the grid's swipe selector,
+                                    // so the cell itself only answers taps.
+                                    if (selection.isNotEmpty()) {
+                                        ZarcHaptics.click(context)
+                                    }
+                                    onClick(item)
+                                },
                         ) {
                             MediaThumbnail(
                                 repository = repository,
@@ -1524,6 +1692,11 @@ fun MediaGrid(
                         detectVerticalDragGestures(
                             onDragStart = { offset ->
                                 isDraggingBar = true
+                                // This gesture belongs to the scrollbar: any
+                                // selection sweep in flight is abandoned here.
+                                sweepCancelled = true
+                                dragScrollDirection = 0
+                                dragHandled.clear()
                                 val usablePx = (size.height - thumbHeightPx).coerceAtLeast(1f)
                                 val fraction = ((offset.y - thumbHeightPx / 2f) / usablePx).coerceIn(0f, 1f)
                                 dragProgress = fraction
@@ -1531,8 +1704,14 @@ fun MediaGrid(
                                 ZarcHaptics.click(context)
                                 scope.launch { gridState.scrollToItem(target) }
                             },
-                            onDragEnd = { isDraggingBar = false },
-                            onDragCancel = { isDraggingBar = false },
+                            onDragEnd = {
+                                isDraggingBar = false
+                                sweepCancelled = false
+                            },
+                            onDragCancel = {
+                                isDraggingBar = false
+                                sweepCancelled = false
+                            },
                             onVerticalDrag = { change, _ ->
                                 change.consume()
                                 val usablePx = (size.height - thumbHeightPx).coerceAtLeast(1f)
@@ -2271,7 +2450,7 @@ fun BinScreen(state: GalleryUiState, viewModel: GalleryViewModel) {
 
 /** Hallmark-crafted empty state: contextual icon in circular surface, clear headline and explanation. */
 @Composable
-private fun EmptyState(
+internal fun EmptyState(
     title: String,
     subtitle: String,
     icon: ImageVector? = null,
@@ -2602,6 +2781,7 @@ private fun MenuSheet(
     state: GalleryUiState,
     onDismiss: () -> Unit,
     onNavigate: (GalleryTab) -> Unit,
+    onOpenZrcHub: () -> Unit,
 ) {
     ZarcSheet(onDismiss = onDismiss) {
         SheetHeader("Menu", "Bin, settings and tools")
@@ -2612,6 +2792,17 @@ private fun MenuSheet(
             tint = MaterialTheme.colorScheme.primary,
             chevron = true,
             onClick = { onNavigate(GalleryTab.ARCHIVE) },
+        )
+        SheetAction(
+            icon = ZarcIcons.Backup,
+            title = "File Explorer",
+            subtitle = "Create, browse and open .zrc files",
+            tint = MaterialTheme.colorScheme.primary,
+            chevron = true,
+            onClick = {
+                onDismiss()
+                onOpenZrcHub()
+            },
         )
         SheetAction(
             icon = ZarcIcons.Bin,

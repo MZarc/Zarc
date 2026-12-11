@@ -180,6 +180,17 @@ flowchart TD
 - **"Clear app data" cannot be blocked by anyone.** No API exists — for a device owner or any other app — that stops the user, a cleaner app or a factory reset from wiping an app's data. Any app that claims otherwise would be security theater.
 - The Settings screen states this plainly instead of showing a switch that cannot deliver. The encrypted backup is the mechanism that actually protects the media when the app itself goes away.
 
+### 8. Swipe to Select
+- **Long press, then sweep**: a long press starts the selection and toggles the pressed cell; the finger then drags over the grid and toggles every cell it crosses. In the roll, the albums, the private area and the bin alike.
+- **Accurate on a fast swipe**: the cells are resolved through the grid's layout information, so a swipe that outruns the event stream still selects the whole rectangle it covered — the swept range is the rectangle between the anchor cell and the cell under the finger, rows and columns included.
+- **Edge auto-scroll**: resting against the top or bottom edge scrolls the grid and keeps sweeping, so one long drag can cross a whole month of media without lifting.
+- A plain drag still scrolls the grid as before: the drag only becomes a selector after the long press.
+
+### 9. Zarc in the Share Sheet, and `.zrc` Containers
+- **Share into Zarc from any app**: Zarc appears in the system share sheet for images and videos. Anything shared into it is encrypted straight into the vault and the *gallery* — no picker, no confirmation, and the app never opens. If the gallery is already on screen, it appears there immediately.
+- **`.zrc` containers**: turn pictures and videos into a single `.zrc` file that no gallery, viewer or scanner on the phone can open — the bytes are an authenticated Zarc container, not media. Zarc opens it with one tap, because the container key is an application secret, and the same file opens in any Zarc install, on any device.
+- **A file manager for them**: grant one folder and every `.zrc` below it is listed, with sizes and dates; open any of them, or open a file directly through the system picker if it lives elsewhere.
+
 ---
 
 ## 🔍 Supported Media Formats
