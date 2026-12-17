@@ -71,6 +71,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -94,6 +95,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -103,6 +105,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -112,6 +115,13 @@ import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.zarc.vault.core.VaultRepository
@@ -1359,6 +1369,13 @@ private fun ZrcMediaViewer(
     var viewerMenu by remember(currentId) { mutableStateOf(false) }
     var showInfoInViewer by remember(currentId) { mutableStateOf<String?>(null) }
     var ratio by remember { mutableFloatStateOf(0.5f) }
+    // View transforms: rotate (0/90/180/270) and horizontal flip. Non-destructive,
+    // view state only - the original container is never modified.
+    var rotation by remember(currentId) { mutableIntStateOf(0) }
+    var flipX by remember(currentId) { mutableStateOf(false) }
+    var showCrop by remember(currentId) { mutableStateOf(false) }
+    val onRotate = { rotation = (rotation + 90) % 360 }
+    val onFlip = { flipX = !flipX }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -1443,6 +1460,35 @@ private fun ZrcMediaViewer(
                         }
                     },
                 )
+                SheetAction(
+                    icon = ZarcIcons.RestoreBackup,
+                    title = "Rotate 90°",
+                    subtitle = "Turn the image or video clockwise",
+                    onClick = {
+                        viewerMenu = false
+                        onRotate()
+                    },
+                )
+                SheetAction(
+                    icon = ZarcIcons.Split,
+                    title = "Flip horizontal",
+                    subtitle = "Mirror the image or video",
+                    onClick = {
+                        viewerMenu = false
+                        onFlip()
+                    },
+                )
+                if (itemMeta?.mime == null || !itemMeta!!.mime.startsWith("video/")) {
+                    SheetAction(
+                        icon = ZarcIcons.RestoreBackup,
+                        title = "Crop",
+                        subtitle = "Select a rectangle to keep",
+                        onClick = {
+                            viewerMenu = false
+                            showCrop = true
+                        },
+                    )
+                }
                 SheetAction(
                     icon = ZarcIcons.Delete,
                     title = "Delete",
@@ -1529,6 +1575,7 @@ private fun ZrcMediaViewer(
                         isBottomPane = true,
                         referenceSize = referenceSize,
                         onSingleTap = { chrome = !chrome },
+                        onToggleChrome = { chrome = !chrome },
                         modifier = Modifier
                             .weight(ratio)
                             .fillMaxHeight(),
@@ -1544,6 +1591,7 @@ private fun ZrcMediaViewer(
                         isBottomPane = true,
                         referenceSize = referenceSize,
                         onSingleTap = { chrome = !chrome },
+                        onToggleChrome = { chrome = !chrome },
                         modifier = Modifier
                             .weight(1f - ratio)
                             .fillMaxHeight(),
@@ -1562,6 +1610,7 @@ private fun ZrcMediaViewer(
                         isBottomPane = false,
                         referenceSize = referenceSize,
                         onSingleTap = { chrome = !chrome },
+                        onToggleChrome = { chrome = !chrome },
                         modifier = Modifier
                             .weight(ratio)
                             .fillMaxWidth(),
@@ -1577,6 +1626,7 @@ private fun ZrcMediaViewer(
                         isBottomPane = true,
                         referenceSize = referenceSize,
                         onSingleTap = { chrome = !chrome },
+                        onToggleChrome = { chrome = !chrome },
                         modifier = Modifier
                             .weight(1f - ratio)
                             .fillMaxWidth(),
@@ -1678,6 +1728,13 @@ private fun ZrcMediaViewer(
                     repository = repository,
                     key = key,
                     onSingleTap = { chrome = !chrome },
+                    onToggleChrome = { chrome = !chrome },
+                    chrome = chrome,
+                    rotation = rotation,
+                    flipX = flipX,
+                    showCrop = showCrop,
+                    onRotate = { rotation = (rotation + 90) % 360 },
+                    onFlip = { flipX = !flipX },
                     modifier = Modifier.fillMaxSize(),
                     mime = metas[entry.uri.toString()]?.mime,
                 )
@@ -1844,6 +1901,7 @@ private fun ZrcSplitPane(
     modifier: Modifier = Modifier,
     referenceSize: IntSize? = null,
     onSingleTap: () -> Unit,
+    onToggleChrome: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1873,6 +1931,8 @@ private fun ZrcSplitPane(
                     key = key,
                     maxDimension = 1600,
                     onSingleTap = onSingleTap,
+                    onToggleChrome = onToggleChrome,
+                    chrome = chrome,
                     fixedViewportSize = referenceSize,
                     modifier = Modifier.fillMaxSize(),
                     mime = metas[pageEntry.uri.toString()]?.mime,
@@ -2100,6 +2160,201 @@ private fun ZrcFilmTile(
 }
 
 /**
+ * A decrypted `.zrc` video played by ExoPlayer.
+ *
+ * The media is decrypted into a private cache file, played with Media3, and
+ * the file is deleted when the surface leaves the composition. A tap toggles
+ * the chrome; play/pause and a seek bar are shown while chrome is visible.
+ */
+@Composable
+private fun ZrcVideoSurface(
+    entry: ZrcRepository.Entry,
+    repository: ZrcRepository,
+    key: ByteArray,
+    controlsVisible: Boolean,
+    onToggleChrome: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val id = entry.uri.toString()
+    val player = remember(id) { ExoPlayer.Builder(context).build() }
+    var file by remember(id) { mutableStateOf<File?>(null) }
+    var failed by remember(id) { mutableStateOf(false) }
+    var playing by remember(id) { mutableStateOf(false) }
+    var position by remember(id) { mutableStateOf(0L) }
+    var duration by remember(id) { mutableStateOf(0L) }
+
+    // Decrypt the container into a cache file for ExoPlayer. The file is
+    // owned by this surface and deleted when it leaves the composition.
+    LaunchedEffect(id) {
+        val prepared = withContext(Dispatchers.IO) {
+            runCatching {
+                val bytes = repository.readMedia(entry, key) ?: return@runCatching null
+                val cacheFile = File(context.cacheDir, "zrc_playback_${System.currentTimeMillis()}.tmp")
+                cacheFile.writeBytes(bytes)
+                cacheFile
+            }.getOrNull()
+        }
+        if (prepared == null) {
+            failed = true
+        } else {
+            file = prepared
+            val mediaItem = androidx.media3.common.MediaItem.fromUri(Uri.fromFile(prepared))
+            player.setMediaItem(mediaItem)
+            player.prepare()
+            player.playWhenReady = true
+        }
+    }
+
+    DisposableEffect(id) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playing = isPlaying
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    duration = player.duration.coerceAtLeast(0L)
+                }
+                if (playbackState == Player.STATE_ENDED) {
+                    playing = false
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                failed = true
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+            file?.delete()
+            file = null
+        }
+    }
+
+    LaunchedEffect(player, file) {
+        if (file == null) return@LaunchedEffect
+        while (true) {
+            position = player.currentPosition.coerceAtLeast(0L)
+            duration = player.duration.coerceAtLeast(0L)
+            delay(250)
+        }
+    }
+
+    Box(
+        modifier = modifier.background(Color.Black),
+    ) {
+        AndroidView(
+            factory = { viewContext: android.content.Context ->
+                PlayerView(viewContext).apply {
+                    useController = false
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                    this.player = player
+                }
+            },
+            update = { view: PlayerView -> view.player = player },
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        // A tap anywhere on the video toggles the chrome.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .pointerInput(id) {
+                    detectTapGestures(onTap = { onToggleChrome() })
+                },
+        )
+
+        if (failed) {
+            Text(
+                text = "The video could not be decoded",
+                color = Color.White,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
+
+        if (controlsVisible && !failed) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(64.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.5f))
+                    .clickable {
+                        if (playing) {
+                            player.pause()
+                        } else {
+                            if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
+                            player.play()
+                        }
+                    },
+            ) {
+                Icon(
+                    imageVector = if (playing) ZarcIcons.Pause else ZarcIcons.Play,
+                    contentDescription = if (playing) "Pause" else "Play",
+                    tint = Color.White,
+                    modifier = Modifier.size(30.dp),
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f)),
+                        ),
+                    )
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+            ) {
+                Slider(
+                    value = if (duration > 0L) {
+                        (position.toFloat() / duration).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    },
+                    onValueChange = { fraction ->
+                        if (duration > 0L) {
+                            player.seekTo((fraction * duration).toLong())
+                            position = (fraction * duration).toLong()
+                        }
+                    },
+                )
+                Row(Modifier.fillMaxWidth()) {
+                    Text(
+                        text = formatPlayback(position),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = formatPlayback(duration),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.75f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Format a playback position as `m:ss` or `h:mm:ss`. */
+private fun formatPlayback(milliseconds: Long): String {
+    val total = (milliseconds / 1000).coerceAtLeast(0)
+    val seconds = total % 60
+    val minutes = total / 60
+    return if (minutes >= 60) {
+        "%d:%02d:%02d".format(minutes / 60, minutes % 60, seconds)
+    } else {
+        "%d:%02d".format(minutes, seconds)
+    }
+}
+
+/**
  * A decoded image with pinch to zoom, centroid aware panning, double tap to
  * zoom in and out, and a single tap callback that lets the viewer hide its
  * chrome.
@@ -2117,25 +2372,55 @@ private fun ZrcZoomableMedia(
     modifier: Modifier = Modifier,
     maxDimension: Int = 2048,
     onSingleTap: () -> Unit = {},
+    onToggleChrome: () -> Unit = {},
+    chrome: Boolean = true,
+    rotation: Int = 0,
+    flipX: Boolean = false,
+    showCrop: Boolean = false,
+    onRotate: () -> Unit = {},
+    onFlip: () -> Unit = {},
     fixedViewportSize: IntSize? = null,
     mime: String? = null,
 ) {
     val id = entry.uri.toString()
+    val isVideo = mime?.startsWith("video/") == true
+    // Crop rectangle for the interactive crop dialog (images only).
+    var cropRect by remember(id) { mutableStateOf<Rect?>(null) }
+
+    if (isVideo) {
+        ZrcVideoSurface(
+            entry = entry,
+            repository = repository,
+            key = key,
+            controlsVisible = chrome,
+            onToggleChrome = onToggleChrome,
+            modifier = modifier
+                .graphicsLayer {
+                    rotationZ = rotation.toFloat()
+                    scaleX = if (flipX) -1f else 1f
+                },
+        )
+        return@ZrcZoomableMedia
+    }
+
     var scale by remember(id) { mutableFloatStateOf(1f) }
     var offsetX by remember(id) { mutableFloatStateOf(0f) }
     var offsetY by remember(id) { mutableFloatStateOf(0f) }
     var bitmap by remember(id) { mutableStateOf<ImageBitmap?>(null) }
+    var androidBitmap by remember(id) { mutableStateOf<android.graphics.Bitmap?>(null) }
     var failed by remember(id) { mutableStateOf(false) }
     var animationJob by remember(id) { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(id) {
-        bitmap = withContext(Dispatchers.IO) {
+        val decoded = withContext(Dispatchers.IO) {
             val bytes = repository.readMedia(entry, key) ?: return@withContext null
-            val decoded = decodeSampled(bytes, target = maxDimension)?.asImageBitmap()
+            val decoded = decodeSampled(bytes, target = maxDimension)
             bytes.fill(0)
             decoded
         }
+        androidBitmap = decoded
+        bitmap = decoded?.asImageBitmap()
         if (bitmap == null) failed = true
     }
 
@@ -2190,8 +2475,9 @@ private fun ZrcZoomableMedia(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        scaleX = scale
+                        scaleX = (if (flipX) -1f else 1f) * scale
                         scaleY = scale
+                        rotationZ = rotation.toFloat()
                         translationX = offsetX
                         translationY = offsetY
                     }
@@ -2288,19 +2574,105 @@ private fun ZrcZoomableMedia(
             )
         } else if (failed) {
             Text(
-                // Zarc's viewer shows photos; a video container says so and
-                // points at the overflow menu instead of claiming damage.
-                text = if (mime?.startsWith("video/") == true) {
-                    "This container holds a video - open it with another app"
-                } else {
-                    "This file cannot be opened here"
-                },
+                text = "This file cannot be opened here",
                 color = Color.White,
                 style = MaterialTheme.typography.bodyMedium,
             )
         } else {
             CircularProgressIndicator(color = Color.White, modifier = Modifier.size(28.dp))
         }
+    }
+
+    // Interactive crop dialog (images only). Shows the current bitmap with a
+    // draggable crop rectangle; confirm produces a cropped bitmap.
+    if (showCrop && bitmap != null) {
+        val bmp = bitmap!!
+        var cropLeft by remember(bmp) { mutableStateOf(0f) }
+        var cropTop by remember(bmp) { mutableStateOf(0f) }
+        var cropRight by remember(bmp) { mutableStateOf(bmp.width.toFloat()) }
+        var cropBottom by remember(bmp) { mutableStateOf(bmp.height.toFloat()) }
+        // showCrop is a val parameter; use a local mutable copy so the dialog
+        // can dismiss itself.
+        var showCropLocal by remember { mutableStateOf(showCrop) }
+        LaunchedEffect(showCrop) { showCropLocal = showCrop }
+
+        AlertDialog(
+            onDismissRequest = { showCropLocal = false },
+            title = { Text("Crop") },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val boxSize = 260.dp
+                    Box(
+                        modifier = Modifier
+                            .size(boxSize)
+                            .aspectRatio(1f)
+                            .border(2.dp, Color.White, RoundedCornerShape(4.dp)),
+                    ) {
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        // Crop rectangle overlay
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(Unit) {
+                                    detectDragGestures { change, drag ->
+                                        change.consume()
+                                        val scaleX = bmp.width / boxSize.toPx()
+                                        val scaleY = bmp.height / boxSize.toPx()
+                                        cropLeft = (cropLeft + drag.x * scaleX)
+                                            .coerceIn(0f, bmp.width.toFloat())
+                                        cropTop = (cropTop + drag.y * scaleY)
+                                            .coerceIn(0f, bmp.height.toFloat())
+                                        val sizePx = 120f
+                                        cropRight = (cropLeft + sizePx)
+                                            .coerceIn(cropLeft, bmp.width.toFloat())
+                                        cropBottom = (cropTop + sizePx)
+                                            .coerceIn(cropTop, bmp.height.toFloat())
+                                    }
+                                },
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .size(120.dp)
+                                    .border(2.dp, Color.White, RoundedCornerShape(4.dp)),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val w = bmp.width
+                    val h = bmp.height
+                    val l = cropLeft.toInt().coerceIn(0, w)
+                    val t = cropTop.toInt().coerceIn(0, h)
+                    val r = cropRight.toInt().coerceIn(l, w)
+                    val b = cropBottom.toInt().coerceIn(t, h)
+                    if (r > l && b > t) {
+                        val cropped = android.graphics.Bitmap.createBitmap(
+                            androidBitmap!!, l, t, r - l, b - t
+                        )
+                        androidBitmap = cropped
+                        bitmap = cropped.asImageBitmap()
+                    }
+                    showCropLocal = false
+                }) { Text("Crop") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCropLocal = false }) { Text("Cancel") }
+            },
+        )
     }
 }
 

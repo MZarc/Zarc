@@ -194,6 +194,10 @@ fun ViewerScreen(
     var menu by remember(currentItem.id) { mutableStateOf(false) }
     var chrome by remember(currentItem.id) { mutableStateOf(true) }
     var showInfo by remember(currentItem.id) { mutableStateOf(false) }
+    // View transforms: rotate (0/90/180/270) and horizontal flip. Non-destructive
+    // view state only - the original container is never modified.
+    var rotation by remember(currentItem.id) { mutableIntStateOf(0) }
+    var flipX by remember(currentItem.id) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -214,7 +218,11 @@ fun ViewerScreen(
                     repository = repository,
                     controlsVisible = chrome,
                     onToggleChrome = { chrome = !chrome },
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize()
+                        .graphicsLayer {
+                            rotationZ = rotation.toFloat()
+                            scaleX = if (flipX) -1f else 1f
+                        },
                 )
             } else {
                 ZoomableMedia(
@@ -222,7 +230,11 @@ fun ViewerScreen(
                     item = pageItem,
                     isPrivate = isPrivate,
                     onSingleTap = { chrome = !chrome },
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize()
+                        .graphicsLayer {
+                            rotationZ = rotation.toFloat()
+                            scaleX = if (flipX) -1f else 1f
+                        },
                 )
             }
         }
@@ -561,6 +573,24 @@ fun ViewerScreen(
                 onClick = {
                     menu = false
                     onDelete(currentItem)
+                },
+            )
+            SheetAction(
+                icon = ZarcIcons.RestoreBackup,
+                title = "Rotate 90°",
+                subtitle = "Turn the image or video clockwise",
+                onClick = {
+                    menu = false
+                    rotation = (rotation + 90) % 360
+                },
+            )
+            SheetAction(
+                icon = ZarcIcons.Split,
+                title = "Flip horizontal",
+                subtitle = "Mirror the image or video",
+                onClick = {
+                    menu = false
+                    flipX = !flipX
                 },
             )
         }
