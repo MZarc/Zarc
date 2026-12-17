@@ -88,6 +88,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -121,6 +122,7 @@ import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -138,6 +140,9 @@ private enum class ZrcSort(val title: String) {
     NEWEST("Newest"),
     NAME("Name"),
 }
+
+/** How many containers the grid materialises at once; loadMore grows it. */
+private const val PAGE_SIZE = 200
 
 /**
  * The `.zrc` file manager.
@@ -170,6 +175,7 @@ fun ZrcExplorerScreen(
     var viewerIndex by remember { mutableStateOf<Int?>(null) }
     var splitView by remember { mutableStateOf(false) }
     var changedTick by remember { mutableIntStateOf(0) }
+    var pageLimit by remember { mutableIntStateOf(PAGE_SIZE) }
     var showInfoFor by remember { mutableStateOf<String?>(null) }
     var overflowOpen by remember { mutableStateOf(false) }
 
@@ -231,6 +237,14 @@ fun ZrcExplorerScreen(
             busy = null
         }
     }
+
+    /** Materialise the next page of containers in the grid. */
+    fun loadMore() {
+        pageLimit = (pageLimit + PAGE_SIZE).coerceAtMost(entries.size)
+    }
+
+    /** Whether there are containers beyond the current page. */
+    val hasMore: Boolean = entries.size > pageLimit
 
     /** One `.zrc` file per picked item, written straight into the folder. */
     fun createItems(uris: List<Uri>) {
@@ -417,34 +431,25 @@ fun ZrcExplorerScreen(
     // asks for it. There is deliberately no background polling.
     LaunchedEffect(folder, changedTick) { rescan(initial = true) }
 
-    val gridState = rememberLazyGridState()
-
-    // Thumbnails for the visible grid rows only; the media itself is decoded in
-    // memory and never written to disk for a thumbnail.
-    LaunchedEffect(gridState, entries, columns, metas) {
-        val visibleIds = gridState.layoutInfo.visibleItemsInfo
-            .map { it.index }
-            .filter { it in entries.indices }
-            .map { entries[it].uri.toString() }
-        visibleIds.forEach { id ->
-            if (thumbs.containsKey(id)) return@forEach
-            val entry = entries.firstOrNull { it.uri.toString() == id } ?: return@forEach
-            val bitmap = withContext(Dispatchers.IO) {
-                val bytes = zrc.readMedia(entry, key) ?: return@withContext null
-                val image = decodeSampled(bytes)?.asImageBitmap()
-                bytes.fill(0)
-                image
-            }
-            if (bitmap != null) thumbs = thumbs + (id to bitmap)
-        }
+    // A new folder or a fresh scan replaces the entry list: start paging over
+    // it from the first page again.
+    LaunchedEffect(entries) {
+        pageLimit = PAGE_SIZE
     }
 
+    val gridState = rememberLazyGridState()
+
     // ---------------------------------------------------------- derived + back
-    // The containers as the grid sees them, ordered and grouped by the one
-    // rule set the tests read.
-    val byId = remember(entries) { entries.associateBy { it.uri.toString() } }
-    val items = remember(entries) {
-        entries.map {
+    // Only the current page of containers is materialised into grid rows; the
+    // rest stay as plain entries until loadMore grows the page. This keeps the
+    // grid composition, thumbnail decoding and selection state proportional to
+    // what is on screen, not to the total folder size.
+    val visibleEntries = remember(entries, pageLimit) {
+        entries.take(pageLimit)
+    }
+    val byId = remember(visibleEntries) { visibleEntries.associateBy { it.uri.toString() } }
+    val items = remember(visibleEntries) {
+        visibleEntries.map {
             ZrcExplorerLogic.Item(it.uri.toString(), it.name, it.sizeBytes, it.lastModified)
         }
     }
@@ -458,6 +463,38 @@ fun ZrcExplorerScreen(
             .flatMap { section ->
                 listOf<ZrcRow>(ZrcRow.Header(section.label)) +
                     section.items.map { ZrcRow.File(byId.getValue(it.id), metas[it.id]) }
+            }
+    }
+
+    // Thumbnails for the visible grid rows only; the media itself is decoded in
+    // memory and never written to disk for a thumbnail. Row indices resolve
+    // through `rows`, which includes date headers, so only File rows are read.
+    LaunchedEffect(gridState, rows, columns, metas) {
+        val visibleIds = gridState.layoutInfo.visibleItemsInfo
+            .mapNotNull { visible -> rows.getOrNull(visible.index) }
+            .filterIsInstance<ZrcRow.File>()
+            .map { it.entry.uri.toString() }
+        visibleIds.forEach { id ->
+            if (thumbs.containsKey(id)) return@forEach
+            val entry = visibleEntries.firstOrNull { it.uri.toString() == id } ?: return@forEach
+            val bitmap = withContext(Dispatchers.IO) {
+                val bytes = zrc.readMedia(entry, key) ?: return@withContext null
+                val image = decodeSampled(bytes)?.asImageBitmap()
+                bytes.fill(0)
+                image
+            }
+            if (bitmap != null) thumbs = thumbs + (id to bitmap)
+        }
+    }
+
+    // Auto-load the next page when the user scrolls near the bottom of the grid.
+    LaunchedEffect(gridState, rows, hasMore) {
+        snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+            .distinctUntilChanged()
+            .collect { last ->
+                if (hasMore && last >= rows.size - 8) {
+                    loadMore()
+                }
             }
     }
 

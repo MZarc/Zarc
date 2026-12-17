@@ -1,6 +1,9 @@
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 /graft/
 
+# Intro video project (fframes) — kept separate, not committed.
+/video-intro/
+
 # Rust build artefacts
 /target/
 **/*.rs.bk

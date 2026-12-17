@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "fframes-video": {
+      "computedHash": "d0de65149416abee1ebb158ccae47ac0573b5352deba49a1910c14e8cc7555c1",
+      "source": "fframes.studio",
+      "sourceType": "well-known",
+      "sourceUrl": "https://fframes.studio",
+      "wellKnownDigest": "sha256:c0db3c9370dceebb5dba5638adb4dd5d0f21020041422791a24cd80cb430371b"
+    }
+  },
+  "version": 2
+}
