@@ -664,6 +664,7 @@ fun ZrcExplorerScreen(
                 .statusBarsPadding(),
         ) {
             val selecting = selection.isNotEmpty()
+            val allSelected = sorted.isNotEmpty() && selection.size >= sorted.size
             if (selecting) {
                 // The vault gallery's selection bar, so the two surfaces read
                 // the same way in both modes.
@@ -677,11 +678,34 @@ fun ZrcExplorerScreen(
                         modifier = Modifier
                             .size(26.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.12f))
-                            .border(1.5.dp, Color.White.copy(alpha = 0.5f), CircleShape)
-                            .clickable { selection = emptySet() },
+                            .background(
+                                if (allSelected) MaterialTheme.colorScheme.primary
+                                else Color.White.copy(alpha = 0.12f),
+                            )
+                            .border(
+                                width = if (allSelected) 0.dp else 1.5.dp,
+                                color = if (allSelected) Color.Transparent else Color.White.copy(alpha = 0.5f),
+                                shape = CircleShape,
+                            )
+                            .clickable {
+                                ZarcHaptics.click(context)
+                                selection = if (allSelected) {
+                                    emptySet()
+                                } else {
+                                    sorted.map { it.uri.toString() }.toSet()
+                                }
+                            },
                         contentAlignment = Alignment.Center,
-                    ) {}
+                    ) {
+                        if (allSelected) {
+                            Icon(
+                                imageVector = ZarcIcons.Check,
+                                contentDescription = "Deselect all",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
                     Spacer(Modifier.width(14.dp))
                     Text(
                         text = "${selection.size} selected",
@@ -1093,6 +1117,24 @@ fun ZrcExplorerScreen(
                                                 color = Color.White,
                                                 maxLines = 1,
                                             )
+                                        }
+                                        if (row.meta?.mime?.startsWith("video/") == true) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(5.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(Color.Black.copy(alpha = 0.55f))
+                                                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Icon(
+                                                    imageVector = ZarcIcons.Play,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(11.dp),
+                                                )
+                                            }
                                         }
                                         if (selected) {
                                             Box(
