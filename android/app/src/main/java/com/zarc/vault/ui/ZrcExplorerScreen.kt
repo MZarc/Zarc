@@ -1136,11 +1136,47 @@ fun ZrcExplorerScreen(
                         val topInset = 8.dp
                         val bottomInset = FileExplorerBarRoom + 8.dp
                         val thumbHeightDp = 48.dp
-                        val scrollFraction by remember(totalItems) {
+                        // Map each grid row to its true logical row in the grid layout
+                        val entryToRow = remember(rows, columns) {
+                            val map = IntArray(rows.size)
+                            var row = 0
+                            var colInRow = 0
+                            for (i in rows.indices) {
+                                val entry = rows[i]
+                                if (entry is ZrcRow.Header) {
+                                    if (colInRow > 0) {
+                                        row++
+                                        colInRow = 0
+                                    }
+                                    map[i] = row
+                                    row++
+                                } else {
+                                    map[i] = row
+                                    colInRow++
+                                    if (colInRow >= columns) {
+                                        row++
+                                        colInRow = 0
+                                    }
+                                }
+                            }
+                            map
+                        }
+                        val totalRows = remember(entryToRow) {
+                            if (entryToRow.isEmpty()) 1 else (entryToRow.last() + 1).coerceAtLeast(1)
+                        }
+
+                        // High precision row-level scroll fraction calculation
+                        val scrollFraction by remember(totalRows, entryToRow) {
                             derivedStateOf {
-                                val visible = gridState.layoutInfo.visibleItemsInfo
-                                if (visible.isEmpty()) 0f
-                                else (visible.first().index.toFloat() / totalItems).coerceIn(0f, 1f)
+                                val visibleItems = gridState.layoutInfo.visibleItemsInfo
+                                if (visibleItems.isEmpty()) return@derivedStateOf 0f
+                                val firstVisibleItem = visibleItems.first()
+                                val firstIndex = firstVisibleItem.index.coerceIn(0, rows.size - 1)
+                                val itemRow = entryToRow.getOrElse(firstIndex) { 0 }
+                                val rowHeight = firstVisibleItem.size.height.toFloat().coerceAtLeast(1f)
+                                val subRowOffset = (-firstVisibleItem.offset.y.toFloat() / rowHeight).coerceIn(0f, 1f)
+                                val currentRow = itemRow.toFloat() + subRowOffset
+                                (currentRow / (totalRows - 1).coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
                             }
                         }
                         val currentFraction = if (isDraggingBar) dragProgress else scrollFraction
