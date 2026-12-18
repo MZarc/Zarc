@@ -191,6 +191,7 @@ fun ZrcExplorerScreen(
     var changedTick by remember { mutableIntStateOf(0) }
     var pageLimit by remember { mutableIntStateOf(PAGE_SIZE) }
     var overflowOpen by remember { mutableStateOf(false) }
+    var deleteConfirmCount by remember { mutableIntStateOf(0) }
 
     val folderUri: Uri? = state.zrcFolderUri?.let(Uri::parse)
     val folder = remember(folderUri) { folderUri?.let { DocumentFile.fromTreeUri(context, it) } }
@@ -707,14 +708,23 @@ fun ZrcExplorerScreen(
                         }
                     }
                     Spacer(Modifier.width(14.dp))
-                    Text(
-                        text = "${selection.size} selected",
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                        maxLines = 1,
-                        modifier = Modifier.weight(1f),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .background(
+                                MaterialTheme.colorScheme.primary
+                            )
+                            .clip(RoundedCornerShape(20.dp))
+                        ) {
+                        Text(
+                            text = "${selection.size} selected",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            maxLines = 1,
+                        )
+                    }
                     IconButton(onClick = { selection = emptySet() }) {
                         Icon(ZarcIcons.Close, contentDescription = "Clear selection")
                     }
@@ -1361,9 +1371,35 @@ fun ZrcExplorerScreen(
                         label = "Delete",
                         icon = Icons.Rounded.Delete,
                         modifier = Modifier.weight(1f),
-                    ) { deleteSelection(selection) }
+                    ) {
+                        deleteConfirmCount = selection.size
+                    }
                 }
             }
+        }
+
+        // Delete confirmation dialog with quantity
+        if (deleteConfirmCount > 0) {
+            AlertDialog(
+                onDismissRequest = { deleteConfirmCount = 0 },
+                title = { Text("Delete ${deleteConfirmCount} item${if (deleteConfirmCount != 1) "s" else ""}?") },
+                text = {
+                    Text(
+                        "This cannot be undone.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        deleteConfirmCount = 0
+                        deleteSelection(selection)
+                    }) { Text("Delete") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleteConfirmCount = 0 }) { Text("Cancel") }
+                },
+            )
         }
 
         // The vault's loader, not a bespoke box.
