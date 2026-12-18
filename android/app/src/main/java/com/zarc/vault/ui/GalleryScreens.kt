@@ -2849,7 +2849,7 @@ private fun MenuSheet(
             onClick = { onNavigate(GalleryTab.ARCHIVE) },
         )
         SheetAction(
-            icon = ZarcIcons.Backup,
+            icon = ZarcIcons.Folder,
             title = "File Explorer",
             subtitle = "Create, browse and open .zrc files",
             tint = MaterialTheme.colorScheme.primary,
