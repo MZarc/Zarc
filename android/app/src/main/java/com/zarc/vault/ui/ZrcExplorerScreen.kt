@@ -474,7 +474,7 @@ fun ZrcExplorerScreen(
     val rows = remember(items, sortBy, metas) {
         ZrcExplorerLogic.sections(items, sortBy == ZrcSort.NAME)
             .flatMap { section ->
-                listOf<ZrcRow>(ZrcRow.Header(section.label)) +
+                listOf<ZrcRow>(ZrcRow.Header(section.label, section.items.map { it.id })) +
                     section.items.map { ZrcRow.File(byId.getValue(it.id), metas[it.id]) }
             }
     }
@@ -973,21 +973,58 @@ fun ZrcExplorerScreen(
                             },
                         ) { row ->
                             when (row) {
-                                is ZrcRow.Header -> Text(
-                                    text = row.label,
-                                    style = MaterialTheme.typography.titleSmall.copy(
-                                        fontWeight = FontWeight.Bold,
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(
-                                            start = 12.dp,
-                                            top = 16.dp,
-                                            bottom = 6.dp,
-                                            end = 12.dp,
-                                        ),
-                                )
+                                is ZrcRow.Header -> {
+                                    val allDateSelected = row.itemIds.isNotEmpty() && row.itemIds.all { it in selection }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 12.dp, top = 16.dp, bottom = 6.dp, end = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = row.label,
+                                            style = MaterialTheme.typography.titleSmall.copy(
+                                                fontWeight = FontWeight.Bold,
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (selection.isNotEmpty()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(24.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (allDateSelected) MaterialTheme.colorScheme.primary
+                                                        else Color.White.copy(alpha = 0.12f),
+                                                    )
+                                                    .border(
+                                                        width = if (allDateSelected) 0.dp else 1.5.dp,
+                                                        color = if (allDateSelected) Color.Transparent else Color.White.copy(alpha = 0.5f),
+                                                        shape = CircleShape,
+                                                    )
+                                                    .clickable {
+                                                        ZarcHaptics.click(context)
+                                                        if (allDateSelected) {
+                                                            selection = selection - row.itemIds.toSet()
+                                                        } else {
+                                                            selection = selection + row.itemIds.toSet()
+                                                        }
+                                                    },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                if (allDateSelected) {
+                                                    Icon(
+                                                        imageVector = ZarcIcons.Check,
+                                                        contentDescription = "Deselect date group",
+                                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                                        modifier = Modifier.size(15.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 is ZrcRow.File -> {
                                     val entry = row.entry
                                     val id = entry.uri.toString()
@@ -1290,7 +1327,7 @@ private fun ZrcOverflowMenu(
 
 /** One row of the file manager grid: a date header, or a container. */
 private sealed interface ZrcRow {
-    class Header(val label: String) : ZrcRow
+    class Header(val label: String, val itemIds: List<String>) : ZrcRow
     class File(val entry: ZrcRepository.Entry, val meta: ZrcRepository.Meta?) : ZrcRow
 }
 
