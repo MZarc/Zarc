@@ -237,7 +237,7 @@ lives in `noBackupFilesDir`, which is deleted with the app on uninstall or on
 | `keys/vmk.zarc` | the vault master key, wrapped with an Argon2id key derived from the backup passphrase (the recovery envelope format) |
 | `keys/vmk.witness` | proves that the unwrapped key really is the vault master key |
 | `keys/private.zarc` | the private subkey, wrapped with the same passphrase; only present while the private area is unlocked at backup time |
-| `keys/zrc.zarc` | the device bound container key of the `.zrc` files, wrapped with the same passphrase, so a restore keeps them openable |
+| `keys/zrc.zarc` | legacy per-device container key for `.zrc` files created by older builds, when one exists, wrapped with the same passphrase; current `.zrc` files use the portable app-wide key described under "The `.zrc` container" below |
 | `vault/**` | the encrypted objects, the sealed index, the sealed thumbnails and both recycle bins, byte for byte as they sit in the vault |
 
 ## What the container deliberately leaves out
@@ -281,21 +281,87 @@ time.
 
 ---
 
-# The `.zrc` container
+# The `.zrc` container (version 1)
 
-A `.zrc` file is a **Zarc archive container without a JPEG carrier**: the same
-authenticated container the disguised-archive engine produces, written with
-`createAsPolyglotJpeg = false` so there is no image payload for any other app
-to recognise. To a phone gallery, a file viewer or a cloud scanner it is a
-file with the wrong magic and an unreadable payload; to Zarc it is media that
-opens with one tap.
+A `.zrc` file holds **one media item** — an image or video — sealed as an
+authenticated container. It is not a disguised archive: its first bytes are
+`ZRC1`, not a JPEG/PNG/MP4 signature, so no gallery, viewer, or media scanner
+recognises it as media. Zarc opens it with one tap.
 
 ```text
-"ZARC" | format version | header length | ... the archive container
++--------------------------------+ offset 0
+| magic "ZRC1" (4 bytes)         |
+| u32 meta_length (big endian)   |
+| sealed metadata                | meta_length bytes
+| u32 media_length (big endian)  |
+| sealed media                   | media_length bytes
++--------------------------------+ end of file
 ```
 
-The container passphrase is an **application secret**, not a user secret and
-not a device secret: a container made on one phone opens in any Zarc install,
-because the secret is the same everywhere. Containers made by the build that
-used a per-device key still open on their device: the hub tries the old
-per-device key (carried in the backup as `keys/zrc.zarc`) after the shared one.
+Both length fields are unsigned and big endian. The two sealed members are
+independent and each carries its own random nonce.
+
+## Sealed blob member
+
+The metadata and media members use the Rust core blob seal
+(`zarc_core::keywrap::seal_blob` / `open_blob`):
+
+```text
+u8 version (1) | nonce (24 bytes) | ciphertext | Poly1305 tag (16 bytes)
+```
+
+The cipher is XChaCha20-Poly1305-IETF with the associated data
+`zarc.blob.v1`, a fresh 24-byte CSPRNG nonce per seal, and the 32-byte `.zrc`
+container key. Authentication is verified over the version byte, nonce,
+ciphertext, and tag; a wrong key, a flipped bit, or a truncated member fails
+closed and yields no plaintext.
+
+The metadata member is UTF-8 JSON:
+
+```json
+{
+  "name": "beach_sunset.jpg",
+  "mime": "image/jpeg",
+  "size": 3450210,
+  "created": 1730100000000
+}
+```
+
+The media member is the original file's exact bytes. Creating a `.zrc` does
+not transcode or alter the media; viewing, thumbnail extraction, and video
+playback decrypt a copy privately and dispose of it.
+
+## Key and portability
+
+The `.zrc` key is a 32-byte application-wide container key:
+
+```text
+key = SHA-256(UTF-8("zarc.v1.zrc.container.secret"))
+```
+
+It is deliberately **not** the vault master key and **not** bound to a device
+Keystore. That is what makes a `.zrc` file portable: the same file opens in
+any Zarc install on any device, without a passphrase, and cannot be tied to
+the originating phone. A vault key rotation does not orphan `.zrc` files.
+
+> **Trust boundary.** This is an application secret, not a user secret. It
+> keeps other apps, galleries, scanners, and cloud services from reading the
+> container, but anyone who extracts the secret from the APK can decrypt a
+> `.zrc` file. For confidentiality that depends on a user-held passphrase, use
+> the vault or the Disguised Polyglot Archive engine above. See
+> `SECURITY.md` for the full threat model.
+
+## Naming and limits
+
+* Container names are generated chronologically as
+  `zarc_ddmmyyyyhhmmss.zrc` (with a numeric suffix when several are created in
+  the same second). The filename contains no original extension or media
+  type; the real name and MIME type live inside the sealed metadata.
+* Each member is sealed as **one AEAD message**. The practical media limit is
+  therefore about 1.8 GB (`Int.MAX_VALUE - 1 MiB`); larger items should stay
+  in the chunked vault/archive format.
+* The two length prefixes reveal the approximate sizes of the metadata and
+  media members. They reveal nothing about the media's content or type.
+* Rotate/flip edits that are saved re-encode the transformed media, re-seal
+  both members, and overwrite the container in place. Discarding edits leaves
+  the file untouched.

@@ -2,7 +2,6 @@ package com.zarc.vault.ui
 
 import android.app.Activity
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.LruCache
 import androidx.compose.animation.AnimatedVisibility
@@ -19,6 +18,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.activity.compose.BackHandler
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.LinearEasing
@@ -104,6 +104,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.TextButton
+
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
@@ -136,6 +137,7 @@ import com.zarc.vault.gallery.GalleryRepository
 import com.zarc.vault.gallery.MediaItem
 import com.zarc.vault.ui.theme.ZarcPalette
 import java.io.File
+import org.json.JSONObject
 import java.util.Locale
 import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
@@ -167,6 +169,7 @@ fun ViewerScreen(
     isPrivate: Boolean,
     repository: GalleryRepository,
     onClose: () -> Unit,
+    onSaved: () -> Unit = {},
     onOpenWith: (MediaItem) -> Unit,
     onOpenInSplit: () -> Unit,
     onDelete: (MediaItem) -> Unit,
@@ -195,11 +198,22 @@ fun ViewerScreen(
     var chrome by remember(currentItem.id) { mutableStateOf(true) }
     var showInfo by remember(currentItem.id) { mutableStateOf(false) }
     // View transforms: rotate (0/90/180/270) and horizontal flip. Non-destructive
-    // view state only - the original container is never modified.
+    // view state only - the original container is never modified until saved.
     var rotation by remember(currentItem.id) { mutableIntStateOf(0) }
     var flipX by remember(currentItem.id) { mutableStateOf(false) }
+    var showSaveDialog by remember(currentItem.id) { mutableStateOf(false) }
+    val hasEdits = rotation != 0 || flipX
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+
+    BackHandler(enabled = !showSaveDialog) {
+        when {
+            menu -> menu = false
+            showInfo -> showInfo = false
+            hasEdits -> showSaveDialog = true
+            else -> onClose()
+        }
+    }
 
     Box(
         Modifier
@@ -209,20 +223,22 @@ fun ViewerScreen(
         HorizontalPager(
             state = pagerState,
             key = { items.getOrNull(it)?.id ?: it },
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = 84.dp), // MiniRoll height + padding: scrubber stays above miniroll
         ) { page ->
             val pageItem = items.getOrNull(page) ?: currentItem
             if (pageItem.isVideo) {
+                val pageSettled = pagerState.currentPage == page &&
+                    pagerState.settledPage == page &&
+                    !pagerState.isScrollInProgress
                 VideoSurface(
                     item = pageItem,
                     repository = repository,
                     controlsVisible = chrome,
                     onToggleChrome = { chrome = !chrome },
-                    modifier = Modifier.fillMaxSize()
-                        .graphicsLayer {
-                            rotationZ = rotation.toFloat()
-                            scaleX = if (flipX) -1f else 1f
-                        },
+                    active = pageSettled,
+                    modifier = Modifier.fillMaxSize(),
                 )
             } else {
                 ZoomableMedia(
@@ -262,17 +278,42 @@ fun ViewerScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onClose) {
+                    IconButton(onClick = {
+                        if (hasEdits) {
+                            showSaveDialog = true
+                        } else {
+                            onClose()
+                        }
+                    }) {
                         Icon(ZarcIcons.Back, contentDescription = "Close", tint = Color.White)
                     }
                 },
                 actions = {
+                    if (!currentItem.isDeleted && !currentItem.isVideo) {
+                        IconButton(onClick = { rotation = (rotation + 90) % 360 }) {
+                            Icon(
+                                imageVector = ZarcIcons.Rotate,
+                                contentDescription = "Rotate 90\u00B0",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        IconButton(onClick = { flipX = !flipX }) {
+                            Icon(
+                                imageVector = ZarcIcons.Flip,
+                                contentDescription = "Flip horizontal",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
                     if (!currentItem.isDeleted) {
                         IconButton(onClick = { menu = true }) {
                             Icon(
                                 imageVector = ZarcIcons.MoreVert,
                                 contentDescription = "More options",
                                 tint = Color.White,
+                                modifier = Modifier.size(22.dp),
                             )
                         }
                     }
@@ -575,24 +616,6 @@ fun ViewerScreen(
                     onDelete(currentItem)
                 },
             )
-            SheetAction(
-                icon = ZarcIcons.RestoreBackup,
-                title = "Rotate 90°",
-                subtitle = "Turn the image or video clockwise",
-                onClick = {
-                    menu = false
-                    rotation = (rotation + 90) % 360
-                },
-            )
-            SheetAction(
-                icon = ZarcIcons.Split,
-                title = "Flip horizontal",
-                subtitle = "Mirror the image or video",
-                onClick = {
-                    menu = false
-                    flipX = !flipX
-                },
-            )
         }
     }
 
@@ -603,6 +626,29 @@ fun ViewerScreen(
             onDismiss = { showInfo = false },
         )
     }
+
+    VaultSaveDialog(
+        showSaveDialog = showSaveDialog,
+        onDismiss = { showSaveDialog = false },
+        onSave = {
+            showSaveDialog = false
+            scope.launch {
+                val saved = saveEditedVaultMedia(currentItem, repository, rotation, flipX)
+                if (saved) {
+                    rotation = 0
+                    flipX = false
+                    onSaved()
+                    onClose()
+                }
+            }
+        },
+        onDiscard = {
+            showSaveDialog = false
+            rotation = 0
+            flipX = false
+            onClose()
+        },
+    )
 }
 
 /** The decoded full-size images of the viewer, kept in memory only. */
@@ -784,8 +830,11 @@ private fun ZoomableMedia(
                                     }
                                     if (pastTouchSlop) {
                                         animationJob?.cancel()
-                                        offsetX += panChange.x
-                                        offsetY += panChange.y
+                                        // Multiply by scale so panning a zoomed image
+                                        // moves content faster than the finger,
+                                        // matching the magnified view.
+                                        offsetX += panChange.x * scale
+                                        offsetY += panChange.y * scale
                                         clampOffsets(scale)
                                         event.changes.forEach { it.consume() }
                                     }
@@ -878,163 +927,67 @@ private fun formatPlayback(milliseconds: Long): String {
  * decrypted file lives in the cache and is deleted when the surface leaves
  * the composition.
  */
-@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 private fun VideoSurface(
     item: MediaItem,
     repository: GalleryRepository,
     controlsVisible: Boolean,
     onToggleChrome: () -> Unit,
+    active: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
-    val player = remember(item.id) { ExoPlayer.Builder(context).build() }
-    var file by remember(item.id) { mutableStateOf<File?>(null) }
-    var failed by remember(item.id) { mutableStateOf(false) }
-    var playing by remember(item.id) { mutableStateOf(false) }
-    var position by remember(item.id) { mutableLongStateOf(0L) }
-    var duration by remember(item.id) { mutableLongStateOf(0L) }
+    DecryptedVideoSurface(
+        id = item.id,
+        prepare = { repository.preparePlayback(item) },
+        fallbackWidth = item.width,
+        fallbackHeight = item.height,
+        active = active,
+        controlsVisible = controlsVisible,
+        onToggleChrome = onToggleChrome,
+        modifier = modifier,
+    )
+}
 
-    LaunchedEffect(item.id) {
-        val prepared = withContext(Dispatchers.IO) {
-            runCatching { repository.preparePlayback(item) }.getOrNull()
-        }
-        if (prepared == null) {
-            failed = true
-        } else {
-            file = prepared
-            player.setMediaItem(PlaybackItem.fromUri(Uri.fromFile(prepared)))
-            player.prepare()
-            player.playWhenReady = true
-        }
-    }
+/**
+ * Save changes dialog: appears when the vault viewer closes with pending
+ * rotate/flip edits. Re-seals the object with the applied transforms and
+ * writes it back to the vault.
+ */
+@Composable
+private fun VaultSaveDialog(
+    showSaveDialog: Boolean,
+    onDismiss: () -> Unit,
+    onSave: () -> Unit,
+    onDiscard: () -> Unit,
+) {
+    if (!showSaveDialog) return
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Save changes?") },
+        text = {
+            Text("Rotated or flipped changes will be saved to the vault.")
+        },
+        confirmButton = {
+            TextButton(onClick = onDiscard) { Text("Discard") }
+        },
+        dismissButton = {
+            TextButton(onClick = onSave) { Text("Save") }
+        },
+    )
+}
 
-    DisposableEffect(item.id) {
-        val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                playing = isPlaying
-            }
-
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) {
-                    duration = player.duration.coerceAtLeast(0L)
-                }
-            }
-        }
-        player.addListener(listener)
-        onDispose {
-            player.removeListener(listener)
-            player.release()
-            file?.delete()
-            file = null
-        }
-    }
-
-    LaunchedEffect(player, file) {
-        if (file == null) return@LaunchedEffect
-        while (isActive) {
-            position = player.currentPosition.coerceAtLeast(0L)
-            duration = player.duration.coerceAtLeast(0L)
-            delay(250)
-        }
-    }
-
-    Box(modifier.background(Color.Black)) {
-        AndroidView(
-            factory = { viewContext ->
-                PlayerView(viewContext).apply {
-                    useController = false
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                    this.player = player
-                }
-            },
-            update = { view -> view.player = player },
-            modifier = Modifier.fillMaxSize(),
-        )
-
-        // A tap anywhere on the video toggles the chrome and the controls.
-        Box(
-            Modifier
-                .fillMaxSize()
-                .pointerInput(item.id) {
-                    detectTapGestures(onTap = { onToggleChrome() })
-                },
-        )
-
-        if (failed) {
-            Text(
-                text = "The video could not be decoded",
-                color = Color.White,
-                modifier = Modifier.align(Alignment.Center),
-            )
-        }
-
-        if (controlsVisible && !failed) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(64.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.5f))
-                    .clickable {
-                        if (playing) {
-                            player.pause()
-                        } else {
-                            if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
-                            player.play()
-                        }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = if (playing) ZarcIcons.Pause else ZarcIcons.Play,
-                    contentDescription = if (playing) "Pause" else "Play",
-                    tint = Color.White,
-                    modifier = Modifier.size(30.dp),
-                )
-            }
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f)),
-                        ),
-                    )
-                    .navigationBarsPadding()
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-            ) {
-                Slider(
-                    value = if (duration > 0L) {
-                        (position.toFloat() / duration).coerceIn(0f, 1f)
-                    } else {
-                        0f
-                    },
-                    onValueChange = { fraction ->
-                        if (duration > 0L) {
-                            player.seekTo((fraction * duration).toLong())
-                            position = (fraction * duration).toLong()
-                        }
-                    },
-                )
-                Row(Modifier.fillMaxWidth()) {
-                    Text(
-                        text = formatPlayback(position),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        text = formatPlayback(duration),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.75f),
-                    )
-                }
-            }
-        }
-    }
+/**
+ * Save rotated/flipped edits back to the vault object via the repository,
+ * which moves the index to the re-encrypted object and refreshes the
+ * thumbnail. Returns true on success.
+ */
+private suspend fun saveEditedVaultMedia(
+    item: com.zarc.vault.gallery.MediaItem,
+    repository: com.zarc.vault.gallery.GalleryRepository,
+    rotation: Int,
+    flipX: Boolean,
+): Boolean = withContext(Dispatchers.IO) {
+    repository.saveTransformedImage(item, rotation, flipX) != null
 }
 
 /**
@@ -1488,15 +1441,21 @@ private fun SplitPaneView(
             HorizontalPager(
                 state = pagerState,
                 key = { candidates.getOrNull(it)?.id ?: it },
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = 84.dp), // MiniRoll height + padding: scrubber stays above miniroll
             ) { page ->
                 val pageItem = candidates.getOrNull(page) ?: item
                 if (pageItem.isVideo) {
+                    val pageSettled = pagerState.currentPage == page &&
+                        pagerState.settledPage == page &&
+                        !pagerState.isScrollInProgress
                     VideoSurface(
                         item = pageItem,
                         repository = repository,
                         controlsVisible = chrome,
                         onToggleChrome = onSingleTap,
+                        active = pageSettled,
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {

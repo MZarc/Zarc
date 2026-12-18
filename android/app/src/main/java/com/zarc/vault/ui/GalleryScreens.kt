@@ -210,6 +210,14 @@ fun GalleryApp(
     onPickBackupToRestore: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+
+    // File Explorer is its own screen: the gallery beneath is not composed,
+    // so no vault chrome or gesture can answer while it is open.
+    if (state.zrcHubOpen) {
+        ZrcExplorerScreen(viewModel = viewModel, onClose = viewModel::closeZrcHub)
+        return
+    }
+
     var optionsOpen by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var editOpen by remember { mutableStateOf(false) }
@@ -442,6 +450,7 @@ fun GalleryApp(
                         isPrivate = item.isPrivate,
                         repository = viewModel.repository,
                         onClose = viewModel::closeViewer,
+                        onSaved = viewModel::refresh,
                         onOpenWith = onOpenWith,
                         onOpenInSplit = viewModel::openSplitView,
                         onDelete = { target ->
@@ -774,12 +783,6 @@ fun GalleryApp(
         visible = state.busy,
         message = state.busyMessage,
     )
-
-    // The `.zrc` containers sit above every tab: creating, browsing or
-    // opening one is a full-screen job.
-    if (state.zrcHubOpen) {
-        ZrcExplorerScreen(viewModel = viewModel, onClose = viewModel::closeZrcHub)
-    }
 }
 
 /** The action bar of a section; it turns into a selection bar when items are selected. */

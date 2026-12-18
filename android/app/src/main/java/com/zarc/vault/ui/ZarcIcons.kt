@@ -5,6 +5,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -17,6 +19,9 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.Flip
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
@@ -28,6 +33,7 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.RotateRight
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Settings
@@ -118,6 +124,8 @@ internal object ZarcIcons {
 
     val Split = Icons.Rounded.VerticalSplit
     val Swap = Icons.Rounded.SwapHoriz
+    val Rotate = Icons.Rounded.RotateRight
+    val Flip = Icons.Rounded.Flip
     val OpenWith = Icons.AutoMirrored.Rounded.OpenInNew
     val Shield = Icons.Rounded.Shield
     val Info = Icons.Rounded.Info
@@ -127,6 +135,10 @@ internal object ZarcIcons {
     val Play = Icons.Rounded.PlayArrow
     val Pause = Icons.Rounded.Pause
     val Video = Icons.Rounded.Videocam
+    val VolumeOff = Icons.AutoMirrored.Rounded.VolumeOff
+    val VolumeUp = Icons.AutoMirrored.Rounded.VolumeUp
+    val Fullscreen = Icons.Rounded.Fullscreen
+    val FullscreenExit = Icons.Rounded.FullscreenExit
 
     val Mail = Icons.Rounded.Email
     val Globe = Icons.Rounded.Language

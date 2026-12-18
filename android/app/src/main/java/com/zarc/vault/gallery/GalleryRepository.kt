@@ -3,6 +3,7 @@ package com.zarc.vault.gallery
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.MediaStore
@@ -936,6 +937,106 @@ class GalleryRepository(private val context: Context) {
             )
         } finally {
             if (!item.isPrivate) key.fill(0)
+        }
+    }
+
+    /**
+     * Save rotate/flip edits back into the item's encrypted object.
+     *
+     * The edited image is encrypted as a fresh object under the same area
+     * key, the index (and any album cover) is repointed before the old
+     * object is removed, and the thumbnail is regenerated. Returns the
+     * updated item, or null when the edit cannot be saved.
+     */
+    @Synchronized
+    fun saveTransformedImage(item: MediaItem, rotation: Int, flipX: Boolean): MediaItem? {
+        if (item.isVideo || item.isDeleted) return null
+        if (rotation % 360 == 0 && !flipX) return item
+        val privateKey = if (item.isPrivate) unlockedPrivateKey ?: return null else null
+        val key = privateKey ?: vault.vaultMasterKey()
+        val work = File(context.cacheDir, "edit").apply { mkdirs() }
+        val suffix = "${item.id}-${System.nanoTime()}"
+        val ext = item.extension.ifEmpty { "bin" }
+        val source = File(work, "edit-$suffix.$ext")
+        val edited = File(work, "edited-$suffix.$ext")
+        val thumbs = if (item.isPrivate) privateThumbsDir else thumbsDir
+        var createdId: String? = null
+        var committed = false
+        try {
+            ZarcNative.nativeDecryptFile(
+                key,
+                item.id,
+                objectsDirOf(item).absolutePath,
+                work.absolutePath,
+                source.name,
+            )
+            val original = BitmapFactory.decodeFile(source.absolutePath) ?: return null
+            val matrix = Matrix().apply {
+                if (flipX) preScale(-1f, 1f)
+                if (rotation != 0) postRotate(rotation.toFloat())
+            }
+            val bitmap = Bitmap.createBitmap(
+                original,
+                0, 0, original.width, original.height,
+                matrix, true,
+            )
+            val format = when {
+                item.name.endsWith(".png", ignoreCase = true) -> Bitmap.CompressFormat.PNG
+                else -> Bitmap.CompressFormat.JPEG
+            }
+            val compressed = FileOutputStream(edited).use { output ->
+                val ok = bitmap.compress(format, 90, output)
+                if (ok) output.fd.sync()
+                ok
+            }
+            val width = bitmap.width
+            val height = bitmap.height
+            val size = edited.length()
+            original.recycle()
+            if (bitmap !== original) bitmap.recycle()
+            if (!compressed) return null
+
+            val newId = ZarcNative.nativeEncryptFile(
+                key,
+                edited.absolutePath,
+                objectsDirOf(item).absolutePath,
+            )
+            createdId = newId
+
+            val index = if (item.isPrivate) loadPrivateIndex(key) else loadIndex()
+            val old = index.find(item.id) ?: return null
+            val updated = old.copy(
+                id = newId,
+                size = size,
+                width = width,
+                height = height,
+            )
+            index.items.replaceAll { if (it.id == old.id) updated else it }
+            index.albums.replaceAll { album ->
+                if (album.coverId == old.id) album.copy(coverId = newId) else album
+            }
+            writeThumbnail(item.isPrivate, updated, edited)
+            if (item.isPrivate) {
+                savePrivateIndex(key, index)
+            } else {
+                saveIndex(index)
+            }
+            committed = true
+            File(objectsDirOf(item), old.id).delete()
+            File(thumbs, "${old.id}.blob").delete()
+            return updated
+        } catch (error: Exception) {
+            return null
+        } finally {
+            source.delete()
+            edited.delete()
+            if (!committed) {
+                createdId?.let { id ->
+                    File(objectsDirOf(item), id).delete()
+                    File(thumbs, "$id.blob").delete()
+                }
+            }
+            if (privateKey == null) key.fill(0)
         }
     }
 

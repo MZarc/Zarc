@@ -1,6 +1,7 @@
 package com.zarc.vault.ui
 
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -28,6 +29,7 @@ import com.zarc.vault.gallery.MediaItem
 import com.zarc.vault.ui.theme.ZarcPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * An optimized in-memory cache of the decrypted thumbnails.
@@ -93,6 +95,25 @@ fun MediaThumbnail(
                 if (decoded != null) {
                     ThumbnailCache.put(item.id, decoded)
                     bitmap = decoded
+                }
+            } else if (item.isVideo) {
+                // For videos without a pre-generated thumbnail, decrypt the
+                // object and extract a frame using MediaMetadataRetriever.
+                val frame = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val playbackFile = repository.preparePlayback(item)
+                        val retriever = MediaMetadataRetriever().apply {
+                            setDataSource(playbackFile.absolutePath)
+                        }
+                        val frame = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST)
+                        retriever.release()
+                        playbackFile.delete()
+                        frame
+                    }.getOrNull()
+                }
+                if (frame != null) {
+                    ThumbnailCache.put(item.id, frame)
+                    bitmap = frame
                 }
             }
         }
