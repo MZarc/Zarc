@@ -25,7 +25,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
@@ -103,6 +102,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.onClick as semanticsOnClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -110,7 +111,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
@@ -190,7 +190,6 @@ fun ZrcExplorerScreen(
     var splitView by remember { mutableStateOf(false) }
     var changedTick by remember { mutableIntStateOf(0) }
     var pageLimit by remember { mutableIntStateOf(PAGE_SIZE) }
-    var showInfoFor by remember { mutableStateOf<String?>(null) }
     var overflowOpen by remember { mutableStateOf(false) }
 
     val folderUri: Uri? = state.zrcFolderUri?.let(Uri::parse)
@@ -536,6 +535,7 @@ fun ZrcExplorerScreen(
     // becomes a selector after the long press, exactly like the long press of
     // the tap.
     val currentEntries by rememberUpdatedState(rows)
+    val currentSorted by rememberUpdatedState(sorted)
     val currentSelection by rememberUpdatedState(selection)
     val swipeHandled = remember { mutableSetOf<String>() }
     var swipeAnchorRow by remember { mutableIntStateOf(-1) }
@@ -547,10 +547,6 @@ fun ZrcExplorerScreen(
     // flight is abandoned: two gestures acting on one grid is how an item used
     // to be dragged out of the selection while the user was only scrolling.
     var swipeCancelled by remember { mutableStateOf(false) }
-    // True from long-press arm to finger lift: while a swipe is in flight the
-    // cell's tap must not fire, or the release toggles the selection right
-    // back off.
-    var isSwiping by remember { mutableStateOf(false) }
 
     /** The grid cell under a pointer position, resolved through the layout. */
     fun sweptCellAt(position: Offset) = gridState.layoutInfo.visibleItemsInfo
@@ -841,21 +837,51 @@ fun ZrcExplorerScreen(
                             .fillMaxSize()
                             .pointerInput(Unit) {
                                 val scrollBarStripPx = ScrollBarStrip.toPx()
-                                detectDragGesturesAfterLongPress(
-                                    onDragStart = { start ->
-                                        // The scrollbar strip belongs to the
-                                        // scrollbar: a long press there must
-                                        // not arm the selector.
-                                        if (start.x >= size.width - scrollBarStripPx) {
-                                            swipeCancelled = true
-                                            return@detectDragGesturesAfterLongPress
+                                val touchSlop = viewConfiguration.touchSlop
+                                val longPressTimeout = viewConfiguration.longPressTimeoutMillis
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val start = down.position
+                                    // The scrollbar strip belongs to the
+                                    // scrollbar: taps and long presses there
+                                    // must not arm the selector.
+                                    if (start.x >= size.width - scrollBarStripPx) {
+                                        return@awaitEachGesture
+                                    }
+                                    var upPosition = start
+                                    var upConsumed = false
+                                    // Wait for either a long press or an
+                                    // ordinary tap. Movement, consumption, a
+                                    // second pointer or lift cancels the wait,
+                                    // leaving scrolling and pinch untouched.
+                                    val outcome = withTimeoutOrNull(longPressTimeout) {
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change =
+                                                event.changes.firstOrNull { it.id == down.id }
+                                            if (change == null || !change.pressed) {
+                                                upPosition = change?.position ?: start
+                                                upConsumed = change?.isConsumed == true
+                                                return@withTimeoutOrNull 1
+                                            }
+                                            if (event.changes.count { it.pressed } > 1) {
+                                                return@withTimeoutOrNull 2
+                                            }
+                                            if (change.isConsumed) return@withTimeoutOrNull 2
+                                            if ((change.position - start).getDistance() > touchSlop) {
+                                                return@withTimeoutOrNull 2
+                                            }
                                         }
-                                        if (swipeCancelled) return@detectDragGesturesAfterLongPress
+                                        @Suppress("UNREACHABLE_CODE")
+                                        0
+                                    }
+                                    if (outcome == null) {
+                                        if (swipeCancelled) return@awaitEachGesture
                                         val info = sweptCellAt(start)
-                                            ?: return@detectDragGesturesAfterLongPress
-                                        val entry = rows.getOrNull(info.index)
+                                            ?: return@awaitEachGesture
+                                        val entry = currentEntries.getOrNull(info.index)
                                             as? ZrcRow.File
-                                            ?: return@detectDragGesturesAfterLongPress
+                                            ?: return@awaitEachGesture
                                         swipeHandled.clear()
                                         swipeAnchorRow = info.row
                                         swipeAnchorColumn = info.column
@@ -864,44 +890,61 @@ fun ZrcExplorerScreen(
                                         // unselected cell adds, a selected one
                                         // removes.
                                         swipeAdditive =
-                                            entry.entry.uri.toString() !in selection
+                                            entry.entry.uri.toString() !in currentSelection
                                         lastSwipePosition = start
-                                        isSwiping = true
                                         ZarcHaptics.longPress(context)
                                         applySweptCell(entry.entry)
-                                    },
-                                    onDrag = { change, _ ->
-                                        lastSwipePosition = change.position
-                                        sweepFrom(change.position)
-                                        val edgeZone = EDGE_SCROLL_PX * 4f
-                                        swipeScrollDirection = when {
-                                            change.position.y < edgeZone &&
-                                                gridState.canScrollBackward -> -1
-                                            change.position.y > size.height - edgeZone &&
-                                                gridState.canScrollForward -> 1
-                                            else -> 0
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change =
+                                                event.changes.firstOrNull { it.id == down.id }
+                                            if (change == null || !change.pressed) {
+                                                if (change != null) change.consume()
+                                                break
+                                            }
+                                            if (event.changes.count { it.pressed } > 1) break
+                                            lastSwipePosition = change.position
+                                            sweepFrom(change.position)
+                                            val edgeZone = EDGE_SCROLL_PX * 4f
+                                            swipeScrollDirection = when {
+                                                change.position.y < edgeZone &&
+                                                    gridState.canScrollBackward -> -1
+                                                change.position.y > size.height - edgeZone &&
+                                                    gridState.canScrollForward -> 1
+                                                else -> 0
+                                            }
+                                            change.consume()
                                         }
-                                    },
-                                    onDragEnd = {
                                         swipeHandled.clear()
                                         swipeScrollDirection = 0
                                         // The strip is cleared only when the
                                         // whole gesture ends, so the scrollbar
                                         // can take over mid-swipe.
                                         swipeCancelled = false
-                                        // Keep isSwiping true until after this frame:
-                                        // clickable.onTap fires on the same pointer-up
-                                        // event and must see it so it does not toggle
-                                        // the selection right back off on release.
-                                        scope.launch { delay(16); isSwiping = false }
-                                    },
-                                    onDragCancel = {
-                                        swipeHandled.clear()
-                                        swipeScrollDirection = 0
-                                        swipeCancelled = false
-                                        scope.launch { delay(16); isSwiping = false }
-                                    },
-                                )
+                                    } else if (outcome == 1 && !upConsumed) {
+                                        val downInfo = sweptCellAt(start)
+                                        val upInfo = sweptCellAt(upPosition)
+                                        if (downInfo != null && upInfo?.index == downInfo.index) {
+                                            val entry = (currentEntries.getOrNull(downInfo.index)
+                                                as? ZrcRow.File)?.entry
+                                            if (entry != null) {
+                                                val id = entry.uri.toString()
+                                                if (currentSelection.isEmpty()) {
+                                                    val at = currentSorted.indexOfFirst {
+                                                        it.uri.toString() == id
+                                                    }
+                                                    viewerIndex = if (at >= 0) at else null
+                                                } else {
+                                                    ZarcHaptics.click(context)
+                                                    selection = ZrcExplorerLogic.toggle(
+                                                        currentSelection,
+                                                        id,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             },
                         contentPadding = PaddingValues(
                             start = 2.dp,
@@ -953,23 +996,28 @@ fun ZrcExplorerScreen(
                                         modifier = Modifier
                                             .aspectRatio(1f)
                                             .clip(RoundedCornerShape(8.dp))
-                                            .clickable {
-                                                // While a long-press swipe is in
-                                                // flight the release must not
-                                                // toggle the selection back off.
-                                                if (isSwiping) return@clickable
-                                                // A tap toggles in selection
-                                                // mode and opens otherwise. The
-                                                // long press belongs to the
-                                                // grid's swipe selector, so the
-                                                // cell answers taps only -
-                                                // exactly like the roll's grid.
-                                                if (selection.isEmpty()) {
-                                                    val at = sorted.indexOfFirst { it.uri.toString() == id }
-                                                    viewerIndex = if (at >= 0) at else null
-                                                } else {
-                                                    ZarcHaptics.click(context)
-                                                    selection = ZrcExplorerLogic.toggle(selection, id)
+                                            .semantics {
+                                                semanticsOnClick(
+                                                    label = if (selection.isEmpty()) {
+                                                        "Open"
+                                                    } else {
+                                                        "Toggle selection"
+                                                    },
+                                                ) {
+                                                    val id = entry.uri.toString()
+                                                    if (selection.isEmpty()) {
+                                                        val at = sorted.indexOfFirst {
+                                                            it.uri.toString() == id
+                                                        }
+                                                        viewerIndex = if (at >= 0) at else null
+                                                    } else {
+                                                        ZarcHaptics.click(context)
+                                                        selection = ZrcExplorerLogic.toggle(
+                                                            selection,
+                                                            id,
+                                                        )
+                                                    }
+                                                    true
                                                 }
                                             },
                                     ) {
@@ -1199,45 +1247,12 @@ fun ZrcExplorerScreen(
                         icon = Icons.Rounded.Delete,
                         modifier = Modifier.weight(1f),
                     ) { deleteSelection(selection) }
-                    ZrcBarAction(
-                        label = "Info",
-                        icon = ZarcIcons.Info,
-                        modifier = Modifier.weight(1f),
-                    ) { showInfoFor = selection.first() }
                 }
             }
         }
 
         // The vault's loader, not a bespoke box.
         BeautifulLoader(visible = busy != null, message = busy)
-    }
-
-    showInfoFor?.let { id ->
-        val entry = sorted.firstOrNull { it.uri.toString() == id }
-        val meta = metas[id]
-        if (entry != null) {
-            AlertDialog(
-                onDismissRequest = { showInfoFor = null },
-                icon = { Icon(ZarcIcons.Info, contentDescription = null) },
-                title = { Text(meta?.displayName ?: entry.name) },
-                text = {
-                    Column {
-                        ZrcInfoRow("File", entry.name)
-                        ZrcInfoRow("Size", formatBytes(meta?.sizeBytes ?: entry.sizeBytes))
-                        ZrcInfoRow("Type", meta?.mime ?: "-")
-                        ZrcInfoRow(
-                            "Created",
-                            SimpleDateFormat("d MMM yyyy - HH:mm", Locale.US)
-                                .format(Date(meta?.createdAt ?: entry.lastModified)),
-                        )
-                        ZrcInfoRow("Readable by", "Zarc only")
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { showInfoFor = null }) { Text("Close") }
-                },
-            )
-        }
     }
 }
 
@@ -1599,11 +1614,6 @@ private fun ZrcMediaViewer(
             val minRatio = 0.2f
             val totalWidth = constraints.maxWidth
             val totalHeight = constraints.maxHeight
-            val referenceSize = if (wide) {
-                IntSize(totalWidth / 2, totalHeight)
-            } else {
-                IntSize(totalWidth, totalHeight / 2)
-            }
 
             if (wide) {
                 Row(Modifier.fillMaxSize()) {
@@ -1616,7 +1626,6 @@ private fun ZrcMediaViewer(
                         chrome = chrome,
                         isTopPane = true,
                         isBottomPane = true,
-                        referenceSize = referenceSize,
                         onSingleTap = { chrome = !chrome },
                         onToggleChrome = { chrome = !chrome },
                         modifier = Modifier
@@ -1632,7 +1641,6 @@ private fun ZrcMediaViewer(
                         chrome = chrome,
                         isTopPane = true,
                         isBottomPane = true,
-                        referenceSize = referenceSize,
                         onSingleTap = { chrome = !chrome },
                         onToggleChrome = { chrome = !chrome },
                         modifier = Modifier
@@ -1651,7 +1659,6 @@ private fun ZrcMediaViewer(
                         chrome = chrome,
                         isTopPane = true,
                         isBottomPane = false,
-                        referenceSize = referenceSize,
                         onSingleTap = { chrome = !chrome },
                         onToggleChrome = { chrome = !chrome },
                         modifier = Modifier
@@ -1667,7 +1674,6 @@ private fun ZrcMediaViewer(
                         chrome = chrome,
                         isTopPane = false,
                         isBottomPane = true,
-                        referenceSize = referenceSize,
                         onSingleTap = { chrome = !chrome },
                         onToggleChrome = { chrome = !chrome },
                         modifier = Modifier
@@ -1748,22 +1754,6 @@ private fun ZrcMediaViewer(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.7f),
                             )
-                        }
-                        if (meta?.mime == null || !meta!!.mime.startsWith("video/")) {
-                            IconButton(onClick = onRotate) {
-                                Icon(
-                                    imageVector = ZarcIcons.Rotate,
-                                    contentDescription = "Rotate 90\u00B0",
-                                    tint = Color.White,
-                                )
-                            }
-                            IconButton(onClick = onFlip) {
-                                Icon(
-                                    imageVector = ZarcIcons.Flip,
-                                    contentDescription = "Flip horizontal",
-                                    tint = Color.White,
-                                )
-                            }
                         }
                         IconButton(onClick = { viewerMenu = true }) {
                             Icon(
@@ -2009,7 +1999,6 @@ private fun ZrcSplitPane(
     isTopPane: Boolean,
     isBottomPane: Boolean,
     modifier: Modifier = Modifier,
-    referenceSize: IntSize? = null,
     onSingleTap: () -> Unit,
     onToggleChrome: () -> Unit,
 ) {
@@ -2032,9 +2021,7 @@ private fun ZrcSplitPane(
             HorizontalPager(
                 state = pagerState,
                 key = { index -> entries.getOrNull(index)?.uri?.toString() ?: index },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = 84.dp), // MiniRoll height + padding: scrubber stays above miniroll
+                modifier = Modifier.fillMaxSize(),
             ) { page ->
                 val pageEntry = entries.getOrNull(page) ?: current
                 val pageSettled = pagerState.currentPage == page &&
@@ -2049,7 +2036,6 @@ private fun ZrcSplitPane(
                     onToggleChrome = onToggleChrome,
                     chrome = chrome,
                     videoActive = pageSettled,
-                    fixedViewportSize = referenceSize,
                     modifier = Modifier.fillMaxSize(),
                     mime = metas[pageEntry.uri.toString()]?.mime,
                 )
@@ -2368,7 +2354,6 @@ private fun ZrcZoomableMedia(
     onFlip: () -> Unit = {},
     onSave: () -> Unit = {},
     onBitmapChanged: ((android.graphics.Bitmap?) -> Unit)? = {},
-    fixedViewportSize: IntSize? = null,
     mime: String? = null,
 ) {
     val id = entry.uri.toString()
@@ -2413,8 +2398,8 @@ private fun ZrcZoomableMedia(
         modifier = modifier,
         contentAlignment = Alignment.Center,
     ) {
-        val viewportWidth = fixedViewportSize?.width?.toFloat() ?: constraints.maxWidth.toFloat()
-        val viewportHeight = fixedViewportSize?.height?.toFloat() ?: constraints.maxHeight.toFloat()
+        val viewportWidth = constraints.maxWidth.toFloat()
+        val viewportHeight = constraints.maxHeight.toFloat()
         val aspect = when {
             bitmap != null -> bitmap!!.width.toFloat() / bitmap!!.height.coerceAtLeast(1)
             else -> 1f
@@ -2431,6 +2416,18 @@ private fun ZrcZoomableMedia(
         fun clampOffsets(candidate: Float) {
             offsetX = offsetX.coerceIn(-maxOffsetX(candidate), maxOffsetX(candidate))
             offsetY = offsetY.coerceIn(-maxOffsetY(candidate), maxOffsetY(candidate))
+        }
+
+        // A split pane resizes as the divider moves: keep the zoomed view inside
+        // the new pane so the media still reaches the divider, never a black
+        // letterbox beside it.
+        LaunchedEffect(constraints.maxWidth, constraints.maxHeight) {
+            if (scale > 1f) {
+                clampOffsets(scale)
+            } else {
+                offsetX = 0f
+                offsetY = 0f
+            }
         }
 
         fun animateTo(targetScale: Float, targetX: Float, targetY: Float) {

@@ -31,7 +31,6 @@ import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -689,7 +688,6 @@ private fun ZoomableMedia(
     modifier: Modifier = Modifier,
     maxDimension: Int = 2560,
     onSingleTap: () -> Unit = {},
-    fixedViewportSize: IntSize? = null,
 ) {
     val cacheKey = "${item.id}@$maxDimension"
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
@@ -720,8 +718,8 @@ private fun ZoomableMedia(
         modifier = modifier,
         contentAlignment = Alignment.Center,
     ) {
-        val viewportWidth = fixedViewportSize?.width?.toFloat() ?: constraints.maxWidth.toFloat()
-        val viewportHeight = fixedViewportSize?.height?.toFloat() ?: constraints.maxHeight.toFloat()
+        val viewportWidth = constraints.maxWidth.toFloat()
+        val viewportHeight = constraints.maxHeight.toFloat()
         val aspect = when {
             bitmap != null -> bitmap!!.width.toFloat() / bitmap!!.height.coerceAtLeast(1)
             item.width > 0 && item.height > 0 -> item.width.toFloat() / item.height
@@ -739,6 +737,18 @@ private fun ZoomableMedia(
         fun clampOffsets(candidate: Float) {
             offsetX = offsetX.coerceIn(-maxOffsetX(candidate), maxOffsetX(candidate))
             offsetY = offsetY.coerceIn(-maxOffsetY(candidate), maxOffsetY(candidate))
+        }
+
+        // A split pane resizes as the divider moves: keep the zoomed view inside
+        // the new pane so the media still reaches the divider, never a black
+        // letterbox beside it.
+        LaunchedEffect(constraints.maxWidth, constraints.maxHeight) {
+            if (scale > 1f) {
+                clampOffsets(scale)
+            } else {
+                offsetX = 0f
+                offsetY = 0f
+            }
         }
 
         fun animateTo(targetScale: Float, targetX: Float, targetY: Float) {
@@ -1079,11 +1089,6 @@ fun SplitViewerScreen(
         val minRatio = 0.2f
         val totalWidth = constraints.maxWidth
         val totalHeight = constraints.maxHeight
-        val referenceSize = if (wide) {
-            IntSize(totalWidth / 2, totalHeight)
-        } else {
-            IntSize(totalWidth, totalHeight / 2)
-        }
 
         if (wide) {
             Row(Modifier.fillMaxSize()) {
@@ -1095,7 +1100,6 @@ fun SplitViewerScreen(
                     chrome = chrome,
                     isTopPane = true,
                     isBottomPane = true,
-                    referenceSize = referenceSize,
                     onSingleTap = { chrome = !chrome },
                     onChange = { picker = 0 },
                     onPickItem = { idx, item ->
@@ -1114,7 +1118,6 @@ fun SplitViewerScreen(
                     chrome = chrome,
                     isTopPane = true,
                     isBottomPane = true,
-                    referenceSize = referenceSize,
                     onSingleTap = { chrome = !chrome },
                     onChange = { picker = 1 },
                     onPickItem = { idx, item ->
@@ -1136,7 +1139,6 @@ fun SplitViewerScreen(
                     chrome = chrome,
                     isTopPane = true,
                     isBottomPane = false,
-                    referenceSize = referenceSize,
                     onSingleTap = { chrome = !chrome },
                     onChange = { picker = 0 },
                     onPickItem = { idx, item ->
@@ -1155,7 +1157,6 @@ fun SplitViewerScreen(
                     chrome = chrome,
                     isTopPane = false,
                     isBottomPane = true,
-                    referenceSize = referenceSize,
                     onSingleTap = { chrome = !chrome },
                     onChange = { picker = 1 },
                     onPickItem = { idx, item ->
@@ -1396,7 +1397,6 @@ private fun SplitPaneView(
     isTopPane: Boolean,
     isBottomPane: Boolean,
     modifier: Modifier = Modifier,
-    referenceSize: IntSize? = null,
     onSingleTap: () -> Unit,
     onChange: () -> Unit,
     onPickItem: (Int, MediaItem) -> Unit,
@@ -1441,9 +1441,7 @@ private fun SplitPaneView(
             HorizontalPager(
                 state = pagerState,
                 key = { candidates.getOrNull(it)?.id ?: it },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = 84.dp), // MiniRoll height + padding: scrubber stays above miniroll
+                modifier = Modifier.fillMaxSize(),
             ) { page ->
                 val pageItem = candidates.getOrNull(page) ?: item
                 if (pageItem.isVideo) {
@@ -1465,7 +1463,6 @@ private fun SplitPaneView(
                         isPrivate = pageItem.isPrivate,
                         maxDimension = 1600,
                         onSingleTap = onSingleTap,
-                        fixedViewportSize = referenceSize,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }

@@ -118,7 +118,7 @@ flowchart TD
     subgraph Explorer ["3. Isolated Zarc File Explorer"]
         SCAN["On-demand folder scan<br/>entry · refresh · menu rescan"]
         GRID["Paginated date-header grid<br/>200 containers per page · 2–6 columns · fast scrollbar"]
-        SELECT["Swipe-to-select + selection bar<br/>Export · Delete · Info"]
+        SELECT["Swipe-to-select + selection bar<br/>Export · Delete"]
         VIEWER["Vault-parity viewer<br/>MiniRoll · split view · rotate/flip + save prompt"]
         VIDEO["Secure video playback<br/>settled-page gating · muted by default<br/>mute/unmute · orientation-aware fullscreen"]
         SCAN --> GRID --> SELECT --> VIEWER
@@ -151,7 +151,7 @@ flowchart TD
    - **Large-folder pagination**: only 200 containers are materialised per page; scrolling near the bottom loads the next page and recomposes the visible rows only.
    - **Fast scrollbar**: a draggable timeline thumb with a floating date pill navigates long folders.
    - **Swipe-to-select**: long-press to arm the sweep, then drag across cells; the pressed cell decides whether the sweep adds or removes, so crossing selected cells never toggles them unexpectedly. Layout-based hit resolution covers fast swipes accurately, and resting at an edge auto-scrolls while sweeping.
-   - **Selection bar**: **Export** (decrypt selected containers next to them through SAF), **Delete**, and **Info** (type, size, created date, "Zarc only" readability).
+   - **Selection bar**: **Export** (decrypt selected containers next to them through SAF) and **Delete**.
    - **Create (FAB)**: picks images or videos from the system picker and seals each into its own `.zrc` in the granted folder.
 5. **Built-in Viewer, MiniRoll, and Dual-Pane Split View**:
    - Opens any container in full-screen with immersive chrome: close button, filename, size/page/type line, and overflow actions **Details**, **Rotate 90°**, **Flip horizontal** (images), **Open in split window**, **Open with another app** (temporary decrypted copy handed over through `FileProvider`), and **Delete**.

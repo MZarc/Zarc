@@ -21,7 +21,8 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.transformable
@@ -30,6 +31,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.onClick as semanticsOnClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -1220,6 +1223,7 @@ fun MediaGrid(
     // selector after the long press, exactly like the long press of the tap.
     val currentEntries by rememberUpdatedState(entries)
     val currentSelection by rememberUpdatedState(selection)
+    val currentOnClick by rememberUpdatedState(onClick)
     val currentOnSelect by rememberUpdatedState(onSelectBatch)
     val currentOnDeselect by rememberUpdatedState(onDeselectBatch)
     val dragHandled = remember { mutableSetOf<String>() }
@@ -1325,50 +1329,92 @@ fun MediaGrid(
                 .pointerInput(Unit) {
                     val edgeZone = EDGE_SCROLL_PX * 4f
                     val scrollBarStripPx = ScrollBarStrip.toPx()
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = { start ->
-                            // The scrollbar strip belongs to the scrollbar: a
-                            // long press there must not arm the selector.
-                            if (start.x >= size.width - scrollBarStripPx) {
-                                sweepCancelled = true
-                                return@detectDragGesturesAfterLongPress
+                    val touchSlop = viewConfiguration.touchSlop
+                    val longPressTimeout = viewConfiguration.longPressTimeoutMillis
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val start = down.position
+                        if (start.x >= size.width - scrollBarStripPx) {
+                            return@awaitEachGesture
+                        }
+                        var upPosition = start
+                        var upConsumed = false
+                        // Wait for either a long press or an ordinary tap. Any
+                        // movement, consumption, second pointer or lift cancels
+                        // the wait, so scrolling and pinch-to-zoom stay untouched.
+                        val outcome = withTimeoutOrNull(longPressTimeout) {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change == null || !change.pressed) {
+                                    upPosition = change?.position ?: start
+                                    upConsumed = change?.isConsumed == true
+                                    return@withTimeoutOrNull 1
+                                }
+                                if (event.changes.count { it.pressed } > 1) {
+                                    return@withTimeoutOrNull 2
+                                }
+                                if (change.isConsumed) return@withTimeoutOrNull 2
+                                if ((change.position - start).getDistance() > touchSlop) {
+                                    return@withTimeoutOrNull 2
+                                }
                             }
-                            if (sweepCancelled) return@detectDragGesturesAfterLongPress
-                            val info = sweptCellAt(start) ?: return@detectDragGesturesAfterLongPress
-                            val entry = currentEntries.getOrNull(info.index)
-                                as? GridEntry.Media ?: return@detectDragGesturesAfterLongPress
-                            dragHandled.clear()
-                            dragAnchorRow = info.row
-                            dragAnchorColumn = info.column
-                            dragAdditive = entry.item.id !in currentSelection
-                            lastDragPosition = start
-                            ZarcHaptics.longPress(context)
-                            applySweptCell(entry.item)
-                        },
-                        onDrag = { change, _ ->
-                            lastDragPosition = change.position
-                            sweepFrom(change.position)
-                            dragScrollDirection = when {
-                                change.position.y < edgeZone &&
-                                    gridState.canScrollBackward -> -1
-                                change.position.y > size.height - edgeZone &&
-                                    gridState.canScrollForward -> 1
-                                else -> 0
+                            @Suppress("UNREACHABLE_CODE")
+                            0
+                        }
+                        if (outcome == null) {
+                            if (sweepCancelled) return@awaitEachGesture
+                            val info = sweptCellAt(start)
+                            val entry = info?.let { currentEntries.getOrNull(it.index) }
+                                as? GridEntry.Media
+                            if (info != null && entry != null) {
+                                dragHandled.clear()
+                                dragAnchorRow = info.row
+                                dragAnchorColumn = info.column
+                                dragAdditive = entry.item.id !in currentSelection
+                                lastDragPosition = start
+                                ZarcHaptics.longPress(context)
+                                applySweptCell(entry.item)
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                    if (change == null || !change.pressed) {
+                                        if (change != null) change.consume()
+                                        break
+                                    }
+                                    if (event.changes.count { it.pressed } > 1) break
+                                    lastDragPosition = change.position
+                                    sweepFrom(change.position)
+                                    dragScrollDirection = when {
+                                        change.position.y < edgeZone &&
+                                            gridState.canScrollBackward -> -1
+                                        change.position.y > size.height - edgeZone &&
+                                            gridState.canScrollForward -> 1
+                                        else -> 0
+                                    }
+                                    change.consume()
+                                }
+                                dragHandled.clear()
+                                dragScrollDirection = 0
+                                // The strip is cleared only when the whole gesture
+                                // ends, so the scrollbar can take over mid-swipe.
+                                sweepCancelled = false
                             }
-                        },
-                        onDragEnd = {
-                            dragHandled.clear()
-                            dragScrollDirection = 0
-                            // The strip is cleared only when the whole gesture
-                            // ends, so the scrollbar can take over mid-swipe.
-                            sweepCancelled = false
-                        },
-                        onDragCancel = {
-                            dragHandled.clear()
-                            dragScrollDirection = 0
-                            sweepCancelled = false
-                        },
-                    )
+                        } else if (outcome == 1 && !upConsumed) {
+                            val downInfo = sweptCellAt(start)
+                            val upInfo = sweptCellAt(upPosition)
+                            if (downInfo != null && upInfo?.index == downInfo.index) {
+                                val entry = currentEntries.getOrNull(downInfo.index)
+                                    as? GridEntry.Media
+                                if (entry != null) {
+                                    if (currentSelection.isNotEmpty()) {
+                                        ZarcHaptics.click(context)
+                                    }
+                                    currentOnClick(entry.item)
+                                }
+                            }
+                        }
+                    }
                 },
             contentPadding = PaddingValues(start = 2.dp, end = 2.dp, bottom = FloatingBarRoom),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -1460,14 +1506,20 @@ fun MediaGrid(
                             modifier = Modifier
                                 .aspectRatio(1f)
                                 .clip(CellShape)
-                                .clickable {
-                                    // In selection mode a tap toggles. The long
-                                    // press belongs to the grid's swipe selector,
-                                    // so the cell itself only answers taps.
-                                    if (selection.isNotEmpty()) {
-                                        ZarcHaptics.click(context)
+                                .semantics {
+                                    semanticsOnClick(
+                                        label = if (selection.isNotEmpty()) {
+                                            "Toggle selection"
+                                        } else {
+                                            "Open"
+                                        },
+                                    ) {
+                                        if (selection.isNotEmpty()) {
+                                            ZarcHaptics.click(context)
+                                        }
+                                        onClick(item)
+                                        true
                                     }
-                                    onClick(item)
                                 },
                         ) {
                             MediaThumbnail(
