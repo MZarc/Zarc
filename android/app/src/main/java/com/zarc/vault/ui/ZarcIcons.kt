@@ -123,6 +123,37 @@ internal object ZarcIcons {
     val StarBorder = Icons.Rounded.StarBorder
 
     val Split = Icons.Rounded.VerticalSplit
+    /** A folder icon for the File Explorer menu entry. */
+    val Folder: ImageVector = ImageVector.Builder(
+        name = "ZarcFolder",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(10f, 4f)
+            lineTo(4f, 4f)
+            lineTo(4f, 6f)
+            lineTo(4f, 18f)
+            curveTo(4f, 19.1f, 4.9f, 20f, 6f, 20f)
+            lineTo(20f, 20f)
+            curveTo(21.1f, 20f, 22f, 19.1f, 22f, 18f)
+            lineTo(22f, 8f)
+            curveTo(22f, 6.9f, 21.1f, 6f, 20f, 6f)
+            lineTo(12f, 6f)
+            lineTo(10f, 4f)
+            close()
+        }
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(11f, 7f)
+            lineTo(13f, 7f)
+            lineTo(13f, 13f)
+            lineTo(11f, 13f)
+            lineTo(11f, 7f)
+            close()
+        }
+    }.build()
     val Swap = Icons.Rounded.SwapHoriz
     val Rotate = Icons.Rounded.RotateRight
     val Flip = Icons.Rounded.Flip
