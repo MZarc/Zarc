@@ -160,6 +160,10 @@ dependencies {
     // The security relevant code is the Kotlin platform adapter plus the Rust
     // core; the only added runtime dependency is Media3 for video playback.
     testImplementation("junit:junit:4.13.2")
+    // The real org.json implementation so the album document parser can be
+    // unit tested on the JVM; the android.jar stubs throw "not mocked".
+    // Test scope only - it never ships in the APK.
+    testImplementation("org.json:json:20231013")
 
     // The user interface.
     val composeBom = platform("androidx.compose:compose-bom:2026.06.01")

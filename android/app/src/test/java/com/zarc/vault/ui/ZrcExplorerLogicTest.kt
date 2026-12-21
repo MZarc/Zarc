@@ -22,15 +22,31 @@ class ZrcExplorerLogicTest {
         lastModified: Long = JAN_2026,
     ) = ZrcExplorerLogic.Item(id, name, sizeBytes, lastModified)
 
-    private fun sectionsOf(items: List<ZrcExplorerLogic.Item>, byName: Boolean = false) =
-        ZrcExplorerLogic.sections(items, byName).map { it.label }
+    private fun sectionsOf(items: List<ZrcExplorerLogic.Item>, by: ZrcSort = ZrcSort.NEWEST) =
+        ZrcExplorerLogic.sections(items, by).map { it.label }
 
     @Test
     fun `newest first is the default order`() {
         val older = item("a", lastModified = JAN_2026)
         val newer = item("b", lastModified = MAR_2026)
 
-        assertEquals(listOf("b", "a"), ZrcExplorerLogic.sort(listOf(older, newer), byName = false).map { it.id })
+        assertEquals(listOf("b", "a"), ZrcExplorerLogic.sort(listOf(older, newer), ZrcSort.NEWEST).map { it.id })
+    }
+
+    @Test
+    fun `oldest first reverses the date order`() {
+        val older = item("a", lastModified = JAN_2026)
+        val newer = item("b", lastModified = MAR_2026)
+
+        assertEquals(listOf("a", "b"), ZrcExplorerLogic.sort(listOf(newer, older), ZrcSort.OLDEST).map { it.id })
+    }
+
+    @Test
+    fun `largest first orders by size`() {
+        val small = item("s", sizeBytes = 100L)
+        val big = item("b", sizeBytes = 9_000L)
+
+        assertEquals(listOf("b", "s"), ZrcExplorerLogic.sort(listOf(small, big), ZrcSort.SIZE).map { it.id })
     }
 
     @Test
@@ -39,7 +55,7 @@ class ZrcExplorerLogicTest {
         val a = item("a", name = "apple.zrc")
         val m = item("m", name = "Mango.zrc")
 
-        val sorted = ZrcExplorerLogic.sort(listOf(z, a, m), byName = true).map { it.name }
+        val sorted = ZrcExplorerLogic.sort(listOf(z, a, m), ZrcSort.NAME).map { it.name }
 
         assertEquals(listOf("apple.zrc", "Mango.zrc", "Zeta.zrc"), sorted)
     }
@@ -53,7 +69,7 @@ class ZrcExplorerLogicTest {
             item("feb1", lastModified = FEB_2026),
         )
 
-        val sections = ZrcExplorerLogic.sections(items, byName = false)
+        val sections = ZrcExplorerLogic.sections(items, ZrcSort.NEWEST)
 
         assertEquals(listOf("March 2026", "February 2026", "January 2026"), sections.map { it.label })
         // Newest first inside the section too: 2 January comes before 1 January.
@@ -68,7 +84,7 @@ class ZrcExplorerLogicTest {
             item("a2", name = "apple.zrc"),
         )
 
-        val sections = ZrcExplorerLogic.sections(items, byName = true)
+        val sections = ZrcExplorerLogic.sections(items, ZrcSort.NAME)
 
         assertEquals(listOf("A", "B"), sections.map { it.label })
         assertEquals(listOf("Alpha.zrc", "apple.zrc"), sections.first().items.map { it.name })
@@ -76,8 +92,8 @@ class ZrcExplorerLogicTest {
 
     @Test
     fun `an empty folder has no sections`() {
-        assertTrue(ZrcExplorerLogic.sections(emptyList(), byName = false).isEmpty())
-        assertTrue(ZrcExplorerLogic.sections(emptyList(), byName = true).isEmpty())
+        assertTrue(ZrcExplorerLogic.sections(emptyList(), ZrcSort.NEWEST).isEmpty())
+        assertTrue(ZrcExplorerLogic.sections(emptyList(), ZrcSort.NAME).isEmpty())
     }
 
     @Test

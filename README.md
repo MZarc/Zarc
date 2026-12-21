@@ -98,7 +98,7 @@ flowchart TD
 
 Zarc's second flagship subsystem is a **complete, isolated file manager for `.zrc` containers**. A `.zrc` file is one picture or video sealed into a single authenticated container that no gallery, viewer, media scanner, or cloud service can open as media. Zarc opens it with one tap, and the same file opens in any Zarc install on any device.
 
-The File Explorer is deliberately **not a side sheet or a gallery filter**. It is a full-screen, vault-parity surface with its own top bar, paged date grid, fast scrollbar, swipe-to-select, selection actions, immersive viewer, MiniRoll, split view, video playback, and persistent rotate/flip editing.
+The File Explorer is deliberately **not a side sheet or a gallery filter**. It is a full-screen, vault-parity surface with its own top bar, a floating bottom navigation (Roll · Albums · Sort & filter), paged date grid, fast scrollbar, swipe-to-select, selection actions, albums and favourites, immersive viewer, MiniRoll, split view, video playback, and persistent rotate/flip editing.
 
 ```mermaid
 flowchart TD
@@ -118,10 +118,12 @@ flowchart TD
     subgraph Explorer ["3. Isolated Zarc File Explorer"]
         SCAN["On-demand folder scan<br/>entry · refresh · menu rescan"]
         GRID["Paginated date-header grid<br/>200 containers per page · 2–6 columns · fast scrollbar"]
-        SELECT["Swipe-to-select + selection bar<br/>Export · Delete"]
+        SELECT["Swipe-to-select + selection bar<br/>Favourite · Delete · More"]
+        ALBUMS["Albums tab<br/>Recents · Favourites · user albums<br/>hidden .zarc_albums.json in the folder"]
         VIEWER["Vault-parity viewer<br/>MiniRoll · split view · rotate/flip + save prompt"]
         VIDEO["Secure video playback<br/>settled-page gating · muted by default<br/>mute/unmute · orientation-aware fullscreen"]
         SCAN --> GRID --> SELECT --> VIEWER
+        GRID --> ALBUMS
         GRID --> VIEWER
         VIEWER --> VIDEO
     end
@@ -143,7 +145,7 @@ flowchart TD
 3. **Granted-Folder Storage Access Framework Architecture**:
    - The user grants one folder through the system folder picker; Zarc persists read/write access and stores new `.zrc` files directly inside it.
    - Scanning is explicit and on demand — on entry, via the top-bar refresh button, or from the menu — with no background polling or filesystem watch loop. Writable grants are verified and stale read-only grants produce an actionable re-grant message.
-   - The overflow menu exposes **Open a `.zrc` file** (pick one container from anywhere on the phone), **Choose folder** (grant or replace the watched folder), and **Scan for new files**.
+   - The overflow menu exposes **Open a `.zrc` file** (pick one container from anywhere on the phone), **Choose folder** (grant or replace the watched folder), and **Scan for new files**; on the Albums tab it also exposes **New album**.
 4. **Vault-Parity UI, Fully Isolated from the Gallery**:
    - Opening File Explorer composes it as its own screen and returns early from the vault shell: the gallery beneath is not composed and no vault chrome or gesture can respond behind it.
    - **Top bar**: back button, **Zarc File Explorer** title, file count and total size, one-tap refresh scan, and overflow menu; the granted folder is always visible beneath the title and opens the folder picker when tapped.
@@ -151,12 +153,13 @@ flowchart TD
    - **Large-folder pagination**: only 200 containers are materialised per page; scrolling near the bottom loads the next page and recomposes the visible rows only.
    - **Fast scrollbar**: a draggable timeline thumb with a floating date pill navigates long folders.
    - **Swipe-to-select**: long-press to arm the sweep, then drag across cells; the pressed cell decides whether the sweep adds or removes, so crossing selected cells never toggles them unexpectedly. Layout-based hit resolution covers fast swipes accurately, and resting at an edge auto-scrolls while sweeping.
-   - **Selection bar**: **Export** (decrypt selected containers next to them through SAF) and **Delete**.
+   - **Selection bar**: **Favourite**, **Delete**, and **More**; More offers **Export** (decrypt selected containers next to them through SAF) and **Move to album**.
+   - **Bottom navigation**: a floating **Roll · Albums · Sort & filter** bar; the Sort & filter item carries a badge while a non-default sort or filter is active.
    - **Create (FAB)**: picks images or videos from the system picker and seals each into its own `.zrc` in the granted folder.
 5. **Built-in Viewer, MiniRoll, and Dual-Pane Split View**:
    - Opens any container in full-screen with immersive chrome: close button, filename, size/page/type line, and overflow actions **Details**, **Rotate 90°**, **Flip horizontal** (images), **Open in split window**, **Open with another app** (temporary decrypted copy handed over through `FileProvider`), and **Delete**.
    - **MiniRoll** shows real thumbnails of every container in the current set, enlarges and outlines the current item, and jumps to any item on tap.
-   - **Split view** renders two independent pagers side by side (or stacked), with a draggable hairline divider and a MiniRoll in each pane.
+   - **Split view** renders two independent pagers side by side (or stacked), with a draggable hairline divider and a MiniRoll in each pane. Every pane carries its own **choose-photo** button: the picker has **Roll** and **Albums** tabs, so the second pane can be filled from any album of the folder. The vault and private-area split viewers offer the same two tabs.
    - Plain swipes page between items; pinch zoom claims the gesture only after touch slop so a plain drag always pages. Zoom, pan, MiniRoll, split view, and video playback all mirror the vault gallery's behaviour.
 6. **Persistent Rotate/Flip Editing — Save or Discard**:
    - Rotate 90° and horizontal flip are applied non-destructively to the live view. The header exposes dedicated rotate and flip icons, correct and distinct from overflow actions.
@@ -167,6 +170,12 @@ flowchart TD
    - Playback is gated to the **fully settled, current page**: adjacent pre-rendered pages and half-swiped pages prepare without autoplaying. Swiping away pauses immediately; the video resumes only once its page is fully settled again, preserving the user's chosen play/pause intent.
    - Videos start **muted by default**. A mute/unmute button and a fullscreen button sit above the scrubber on the right side.
    - Fullscreen opens a secure dialog with system bars hidden and locks the activity to the video's own orientation — **portrait for portrait videos, landscape for landscape videos** — using Media3's video size and rotation metadata. Playback position and play state carry into and out of fullscreen, Back exits fullscreen first, and the previous orientation is restored on exit.
+8. **Albums, Favourites, and Sort & Filter**:
+   - **Albums tab**: the system albums **Recents** and **Favourites** come first, then your own albums as cards. Long-press an album to **Rename**, **Change cover image**, or **Delete** it — deleting an album never touches the containers inside. **New album** lives in the overflow menu while the Albums tab is open.
+   - **Storage**: albums live in one hidden JSON document (`.zarc_albums.json`) inside the granted folder: album names, the container URIs they group, favourite marks, and optional covers. It holds no media bytes and no sealed metadata — the real names and MIME types stay sealed inside each container. Parsing is defensive: a malformed or partially written document yields the albums it can still describe instead of hiding all of them, and the file lookup tolerates the extension a storage provider appends on create. The format is documented in [`FILE_FORMAT.md`](docs/FILE_FORMAT.md).
+   - **Favourites**: favouriting containers from the selection bar files them under **Favourites**; the mark travels with the folder's album document.
+   - **Sort & filter**: order the grid by **Newest, Oldest, Name, Largest** and show **All, Images, or Videos**; the choice applies to the roll and any open album and is held for the session.
+   - **Lazy pickers everywhere**: the split-view pickers, the move-to-album sheet, and the album grids are height-bounded lazy lists — only the visible rows are composed — and thumbnails decode on demand through the shared LRU cache.
 
 ---
 
@@ -217,12 +226,12 @@ flowchart TD
 - **Engineered for 10,000+ Items**: Paginated memory windowing with LRU thumbnail caching ensures fluid 120Hz scrolling across large libraries without Out-Of-Memory crashes.
 - **Precision Fast Scrollbar**: Custom timeline thumb tracker mapped 1:1 to library dates, providing buttery-smooth navigation.
 - **Responsive 2–6 Column Grid**: Dynamic pinch-to-zoom grid transitions smoothly between 2 and 6 columns.
-- **Batch Selection**: Header-level and item-level checkmarks paired with a quick-action bottom bar (Favorite, Delete, More).
+- **Batch Selection**: Header-level and item-level checkmarks paired with a quick-action bottom bar (Favorite, Delete, More). More carries the metadata and organisation actions plus **Export to device**, which decrypts the selection into a folder you pick through SAF and reports what happened — a refusal names its reason instead of failing silently.
 
 ### 2. Immersive Viewer & Dual-Pane Split View
 - **Multi-Touch Gesture Zoom**: Fluid pinch-to-zoom (1×–6×) starting right from 1.0x with double-tap snap and panning.
 - **Interactive Bottom Filmstrip**: Sleek horizontal thumbnail carousel (Samsung Gallery style) for seamless browsing.
-- **Dual-Pane Split Screen**: Compare two photos or videos side-by-side with independent zoom, pan, and a zero-gap hairline divider.
+- **Dual-Pane Split Screen**: Compare two photos or videos side-by-side with independent zoom, pan, and a zero-gap hairline divider. Each pane has its own **choose-photo** button whose picker offers **Roll** and **Albums** tabs, so either pane can be filled from any album of the area being viewed.
 - **Rotate & Flip Editing**: Dedicated header actions offer **Rotate 90°** and **Flip horizontal** on images for the vault, private area, and File Explorer viewers. Edits stay non-destructive until saved; closing or pressing Back with pending edits prompts **Save changes?** with **Save** left and **Discard** right. **Save** re-encrypts the transformed image into the vault and refreshes the gallery; **Discard** leaves the original untouched. Crop is intentionally not part of the editing surface.
 - **Technical Inspector**: Modal displaying exact uncompressed size, dimensions, capture timestamp, MIME format, and encryption metadata.
 
@@ -273,7 +282,7 @@ flowchart TD
 ### 10. Zarc in the Share Sheet, and `.zrc` Containers
 - **Share into Zarc from any app**: Zarc appears in the system share sheet for images and videos. Anything shared into it is encrypted straight into the vault and the *gallery* — no picker, no confirmation, and the app never opens. If the gallery is already on screen, it appears there immediately.
 - **Portable `.zrc` containers**: turn a picture or video into one sealed `.zrc` file that no gallery, viewer, or scanner on the phone can open — the bytes are authenticated AEAD data, not media. Each `.zrc` holds one media item, opens with one tap in Zarc, and moves between Zarc installs without device binding.
-- **Dedicated manager**: browse, create, export, inspect, view, edit, split-view, and delete `.zrc` containers in the isolated **Zarc File Explorer** — see the [dedicated File Explorer chapter](#-zarc-file-explorer--dedicated-encrypted-zrc-container-manager) above for its full architecture and workflow.
+- **Dedicated manager**: browse, create, album, favourite, export, inspect, view, edit, split-view, and delete `.zrc` containers in the isolated **Zarc File Explorer** — see the [dedicated File Explorer chapter](#-zarc-file-explorer--dedicated-encrypted-zrc-container-manager) above for its full architecture and workflow.
 
 ---
 

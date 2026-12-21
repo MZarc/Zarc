@@ -27,17 +27,20 @@ internal object ZrcExplorerLogic {
     /** One dated section of the grid. */
     data class Section(val label: String, val items: List<Item>)
 
-    /** Newest first, or A-Z by file name. */
-    fun sort(items: List<Item>, byName: Boolean): List<Item> =
-        if (byName) items.sortedBy { it.name.lowercase(Locale.US) }
-        else items.sortedByDescending { it.lastModified }
+    /** Newest first, oldest first, A-Z by file name, or largest first. */
+    fun sort(items: List<Item>, by: ZrcSort): List<Item> = when (by) {
+        ZrcSort.NEWEST -> items.sortedByDescending { it.lastModified }
+        ZrcSort.OLDEST -> items.sortedBy { it.lastModified }
+        ZrcSort.NAME -> items.sortedBy { it.name.lowercase(Locale.US) }
+        ZrcSort.SIZE -> items.sortedByDescending { it.sizeBytes }
+    }
 
     /**
      * Group [items] into the sections the grid shows: the month of capture
      * when ordered by date, the first letter when ordered by name. An empty
      * list has no sections.
      */
-    fun sections(items: List<Item>, byName: Boolean): List<Section> {
+    fun sections(items: List<Item>, by: ZrcSort): List<Section> {
         if (items.isEmpty()) return emptyList()
         val out = mutableListOf<Section>()
         var label = ""
@@ -48,10 +51,8 @@ internal object ZrcExplorerLogic {
                 bucket = mutableListOf()
             }
         }
-        sort(items, byName).forEach { item ->
-            // A new label closes the section before it; two containers from
-            // the same month, or the same first letter, share one header.
-            val next = labelOf(item, byName)
+        sort(items, by).forEach { item ->
+            val next = labelOf(item, by)
             if (bucket.isNotEmpty() && next != label) flush()
             label = next
             bucket.add(item)
@@ -83,9 +84,11 @@ internal object ZrcExplorerLogic {
         minOf(anchorColumn, column)..maxOf(anchorColumn, column)
 
     /** The section header one container belongs to. */
-    private fun labelOf(item: Item, byName: Boolean): String =
-        if (byName) item.name.take(1).uppercase(Locale.US)
-        else SimpleDateFormat("MMMM yyyy", Locale.US).format(Date(item.lastModified))
+    private fun labelOf(item: Item, by: ZrcSort): String =
+        when (by) {
+            ZrcSort.NAME -> item.name.take(1).uppercase(Locale.US)
+            else -> SimpleDateFormat("MMMM yyyy", Locale.US).format(Date(item.lastModified))
+        }
 
     /** How a granted folder is named in the menu. */
     fun folderLabel(lastPathSegment: String?): String =

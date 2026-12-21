@@ -365,3 +365,43 @@ the originating phone. A vault key rotation does not orphan `.zrc` files.
 * Rotate/flip edits that are saved re-encode the transformed media, re-seal
   both members, and overwrite the container in place. Discarding edits leaves
   the file untouched.
+
+## The hidden album document (`.zarc_albums.json`)
+
+The File Explorer keeps its organisation — albums, favourites, covers — in one
+hidden JSON document inside the granted folder, created when the first album
+is:
+
+```json
+{"albums":[{"id":"zrc_album_1700000000000","name":"Trips",
+            "cover":"<container uri>",
+            "members":["<container uri>", "..."],
+            "favorites":["<container uri>", "..."]}]}
+```
+
+* **Scope.** File-manager metadata only: album names, the URIs of the
+  containers they group, favourited containers, and an optional cover. It
+  never contains media bytes and never duplicates the sealed metadata — the
+  real name and MIME type stay inside each container. The container URIs it
+  references point at the chronological `zarc_ddmmyyyyhhmmss.zrc` files above.
+* **Not sealed, deliberately.** The document sits at the same trust level as
+  the folder listing itself, which already reveals that N containers exist and
+  when they were created. What the document adds is which containers the user
+  grouped together and what they named the groups.
+* **Provider naming.** A storage provider may append the mime extension when
+  a document is created, so the file can appear as `.zarc_albums.json` even
+  when Zarc asked for `.zarc_albums`. The lookup therefore accepts any file
+  whose name starts with `.zarc_albums` and prefers the newest by modification
+  time; creation asks for `.zarc_albums.json` directly so providers do not
+  rename it. An exact-name lookup is what once made every album invisible:
+  the file existed, the lookup missed it, and the list came back empty.
+* **Defensive parsing.** A missing key, a wrong type, a malformed entry, or a
+  truncated write yields the albums the document can still describe — never
+  an empty list, never a crash. Entries without an id or a name are skipped;
+  blank URIs are dropped. The parser and the serializer are one pure object
+  (`ZrcAlbumDocument`) with JVM unit tests covering the round trip and every
+  malformed shape above.
+* **Lifecycle.** Deleting a container removes it from every album and from the
+  favourites list; deleting an album never touches the containers inside. The
+  system albums *Recents* and *Favourites* are computed live and are not
+  stored as entries — only the favourites marks live in the document.

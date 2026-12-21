@@ -73,6 +73,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -95,6 +96,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import android.content.Intent
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -131,6 +133,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.zarc.vault.BuildConfig
+import com.zarc.vault.gallery.Album
 import com.zarc.vault.gallery.BinRetention
 import com.zarc.vault.gallery.GalleryRepository
 import com.zarc.vault.gallery.MediaItem
@@ -1014,14 +1017,28 @@ fun SplitViewerScreen(
     secondary: MediaItem?,
     repository: GalleryRepository,
     candidates: List<MediaItem>,
+    /** The albums of the area being viewed; empty hides the picker's Albums tab. */
+    albums: List<Album> = emptyList(),
     onPickPrimary: (MediaItem) -> Unit,
     onPickSecondary: (MediaItem) -> Unit,
     onSwap: () -> Unit,
     onClose: () -> Unit,
 ) {
     var picker by remember { mutableStateOf<Int?>(null) }
+    // The picker's two tabs - the same Roll / Albums choice the file
+    // explorer's split picker offers - and the album being browsed.
+    var pickerTab by remember { mutableStateOf(0) }
+    var pickerAlbumId by remember { mutableStateOf<String?>(null) }
     var chrome by remember { mutableStateOf(true) }
     var ratio by remember { mutableFloatStateOf(0.5f) }
+
+    // Every open of the picker starts on the Roll tab.
+    LaunchedEffect(picker) {
+        if (picker != null) {
+            pickerTab = 0
+            pickerAlbumId = null
+        }
+    }
 
     val safeCandidates = remember(candidates, primary, secondary) {
         if (candidates.isNotEmpty()) candidates
@@ -1256,45 +1273,117 @@ fun SplitViewerScreen(
     val target = picker
     if (target != null) {
         val other = if (target == 0) secondary else primary
-        val choices = safeCandidates.filter { it.id != other?.id }
+        val pool = safeCandidates.filter { it.id != other?.id }
+        // Albums that actually hold something in the current pool; an empty
+        // albums list hides the tab row and keeps the picker as it was.
+        val pickerAlbums = albums.filter { album -> pool.any { it.albumId == album.id } }
+        val browsingAlbum = if (pickerTab == 1) {
+            pickerAlbumId?.let { id -> albums.firstOrNull { it.id == id } }
+        } else null
+        val choices = browsingAlbum?.let { album -> pool.filter { it.albumId == album.id } } ?: pool
         ZarcSheet(onDismiss = { picker = null }) {
             SheetHeader(
                 title = if (target == 0) "Replace the first photo" else "Choose the second photo",
-                subtitle = plural(choices.size, "item"),
+                subtitle = when {
+                    browsingAlbum != null ->
+                        "${browsingAlbum.name} - " + plural(choices.size, "item")
+                    pickerTab == 1 -> plural(pickerAlbums.size, "album")
+                    else -> plural(choices.size, "item")
+                },
             )
-            if (choices.isEmpty()) {
-                Text(
-                    text = "The roll holds no other item yet.",
+            if (albums.isNotEmpty()) {
+                // The same two tabs the file explorer's split picker offers.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = pickerTab == 0,
+                        onClick = { pickerTab = 0; pickerAlbumId = null },
+                        label = { Text("Roll") },
+                    )
+                    FilterChip(
+                        selected = pickerTab == 1,
+                        onClick = { pickerTab = 1 },
+                        label = { Text("Albums") },
+                    )
+                }
+            }
+            when {
+                pickerTab == 1 && albums.isNotEmpty() && browsingAlbum == null -> {
+                    if (pickerAlbums.isEmpty()) {
+                        Text(
+                            text = "No album holds another item yet.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    } else {
+                        // Lazy and height-bounded so only the visible album
+                        // rows are composed inside the scrolling sheet.
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 360.dp),
+                        ) {
+                            items(pickerAlbums, key = { it.id }) { album ->
+                                SheetAction(
+                                    icon = ZarcIcons.Albums,
+                                    title = album.name,
+                                    subtitle = plural(pool.count { it.albumId == album.id }, "item"),
+                                    onClick = { pickerAlbumId = album.id },
+                                )
+                            }
+                        }
+                    }
+                }
+                choices.isEmpty() -> Text(
+                    text = if (browsingAlbum != null) {
+                        "This album holds no other item."
+                    } else {
+                        "The roll holds no other item yet."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(10.dp),
                 )
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(360.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    items(choices, key = { it.id }) { candidate ->
-                        Box(
-                            modifier = Modifier
-                                .aspectRatio(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    if (target == 0) onPickPrimary(candidate) else onPickSecondary(candidate)
-                                    picker = null
-                                },
-                        ) {
-                            MediaThumbnail(
-                                repository = repository,
-                                item = candidate,
-                                isPrivate = candidate.isPrivate,
-                                contentDescription = candidate.name,
-                                modifier = Modifier.fillMaxSize(),
-                            )
+                else -> {
+                    if (browsingAlbum != null) {
+                        SheetAction(
+                            icon = ZarcIcons.Back,
+                            title = "Back to albums",
+                            subtitle = "Choose a different album",
+                            onClick = { pickerAlbumId = null },
+                        )
+                    }
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(360.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        items(choices, key = { it.id }) { candidate ->
+                            Box(
+                                modifier = Modifier
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        if (target == 0) onPickPrimary(candidate) else onPickSecondary(candidate)
+                                        picker = null
+                                    },
+                            ) {
+                                MediaThumbnail(
+                                    repository = repository,
+                                    item = candidate,
+                                    isPrivate = candidate.isPrivate,
+                                    contentDescription = candidate.name,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
                         }
                     }
                 }

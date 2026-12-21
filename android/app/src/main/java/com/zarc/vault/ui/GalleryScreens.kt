@@ -3,6 +3,8 @@ package com.zarc.vault.ui
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.togetherWith
@@ -17,6 +19,8 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -231,6 +235,7 @@ fun GalleryApp(
     var dateTarget by remember { mutableStateOf<EditTarget?>(null) }
     var deleteConfirmItem by remember { mutableStateOf<MediaItem?>(null) }
     var deleteConfirmSelection by remember { mutableStateOf<DeleteSelectionTarget?>(null) }
+    var exportDialogOpen by remember { mutableStateOf(false) }
 
     val tab = state.tab
     val openAlbum = state.albumId?.let { id -> state.index.albums.firstOrNull { it.id == id } }
@@ -433,6 +438,9 @@ fun GalleryApp(
                         secondary = state.splitItem,
                         repository = viewModel.repository,
                         candidates = state.viewerCandidates,
+                        // The picker's Albums tab browses the albums of the
+                        // area the item lives in.
+                        albums = if (item.isPrivate) state.privateIndex.albums else state.index.albums,
                         onPickPrimary = viewModel::setViewerItem,
                         onPickSecondary = viewModel::setSplitItem,
                         onSwap = viewModel::swapSplitPanes,
@@ -589,6 +597,10 @@ fun GalleryApp(
                 if (state.albumId != null && coverId != null) {
                     viewModel.setAlbumCover(state.albumId!!, coverId)
                 }
+            },
+            onExport = {
+                editOpen = false
+                exportDialogOpen = true
             },
         )
     }
@@ -779,6 +791,15 @@ fun GalleryApp(
                     Text("Cancel")
                 }
             },
+        )
+    }
+
+    if (exportDialogOpen) {
+        ExportToFolderDialog(
+            viewModel = viewModel,
+            selection = state.selection,
+            isPrivate = tab == GalleryTab.PRIVATE,
+            onDismiss = { exportDialogOpen = false },
         )
     }
 
@@ -3023,7 +3044,7 @@ internal fun SheetHeader(title: String, subtitle: String? = null) {
 
 /** A small label above a group of sheet actions. */
 @Composable
-private fun SheetLabel(text: String) {
+internal fun SheetLabel(text: String) {
     Text(
         text = text,
         style = MaterialTheme.typography.labelMedium,
@@ -3034,7 +3055,7 @@ private fun SheetLabel(text: String) {
 
 /** A hairline between two groups of sheet actions. */
 @Composable
-private fun SheetDivider() {
+internal fun SheetDivider() {
     HorizontalDivider(
         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
         color = MaterialTheme.colorScheme.outlineVariant,
@@ -3211,6 +3232,7 @@ private fun SelectionEditSheet(
     onMoveToPrivate: (() -> Unit)? = null,
     onMoveOutOfPrivate: (() -> Unit)? = null,
     onSetAsCover: (() -> Unit)? = null,
+    onExport: (() -> Unit)? = null,
 ) {
     ZarcSheet(onDismiss = onDismiss) {
         SheetHeader("More options", plural(count, "item selected"))
@@ -3262,6 +3284,14 @@ private fun SelectionEditSheet(
                 title = "Set as album cover",
                 subtitle = "Use this photo as album thumbnail",
                 onClick = onSetAsCover,
+            )
+        }
+        if (onExport != null) {
+            SheetAction(
+                icon = Icons.Rounded.Download,
+                title = "Export to device",
+                subtitle = "Decrypt and save selected items to a folder",
+                onClick = onExport,
             )
         }
     }
@@ -3736,6 +3766,49 @@ fun StealthLockDialog(
                 }
             }
         },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+/**
+ * Export selected items to a user-chosen folder.
+ * Shows a directory picker, then decrypts and saves each item.
+ */
+@Composable
+private fun ExportToFolderDialog(
+    viewModel: GalleryViewModel,
+    selection: Set<String>,
+    isPrivate: Boolean,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    
+    // Launch directory picker
+    val launcher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            // The view model reads the selection from its own state, so the
+            // picker result can never act on a stale or empty set.
+            viewModel.exportSelectionToFolder(uri, isPrivate)
+        }
+        onDismiss()
+    }
+    
+    LaunchedEffect(Unit) {
+        launcher.launch(null)
+    }
+    
+    // Show a loading dialog while waiting for the picker
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Exporting...") },
+        text = { Text("Please choose a folder to export ${selection.size} item(s)") },
         confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss) {

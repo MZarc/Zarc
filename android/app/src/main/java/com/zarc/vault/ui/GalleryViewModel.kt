@@ -967,6 +967,80 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /**
+     * Export the current selection to a user-chosen folder.
+     *
+     * The selection is read from this view model's own state rather than a
+     * parameter, so the result of the folder picker can never act on a stale
+     * or empty set. A failure is reported with its reason instead of being
+     * silently swallowed into a bare "0 items".
+     */
+    fun exportSelectionToFolder(targetUri: Uri, isPrivate: Boolean) {
+        val ids = _state.value.selection
+        if (ids.isEmpty()) {
+            message("Nothing is selected to export")
+            return
+        }
+        viewModelScope.launch(actionErrorHandler) {
+            _state.value = _state.value.copy(busy = true, busyMessage = "Exporting...")
+            var failure: String? = null
+            val exported = withContext(Dispatchers.IO) {
+                val items = _state.value.index.items + _state.value.privateIndex.items
+                val selected = items.filter { it.id in ids }
+                if (selected.isEmpty()) return@withContext 0
+
+                var count = 0
+                val context = getApplication<Application>()
+                val folderUri = android.provider.DocumentsContract
+                    .buildDocumentUriUsingTree(
+                        targetUri,
+                        android.provider.DocumentsContract.getTreeDocumentId(targetUri),
+                    )
+
+                for (item in selected) {
+                    var tempFile: java.io.File? = null
+                    try {
+                        tempFile = repository.exportForSharing(item, isPrivate)
+
+                        // A display name can carry characters a document
+                        // provider rejects; strip them before creating.
+                        val safeName = item.name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                        val ext = item.extension.ifEmpty { "bin" }
+                        val fileName = if (safeName.endsWith(".$ext")) safeName else "$safeName.$ext"
+                        val mime = item.mime.ifBlank { "application/octet-stream" }
+
+                        val newFileUri = android.provider.DocumentsContract.createDocument(
+                            context.contentResolver,
+                            folderUri,
+                            mime,
+                            fileName,
+                        ) ?: error("the folder refused a new file")
+
+                        context.contentResolver.openOutputStream(newFileUri)?.use { output ->
+                            tempFile.inputStream().use { input -> input.copyTo(output) }
+                        } ?: error("the new file could not be opened for writing")
+                        count++
+                    } catch (e: Exception) {
+                        if (failure == null) failure = e.message ?: e::class.simpleName
+                    } finally {
+                        tempFile?.delete()
+                    }
+                }
+                count
+            }
+            _state.value = _state.value.copy(busy = false, busyMessage = null)
+            val reason = failure
+            when {
+                exported > 0 && reason == null -> {
+                    message("Exported $exported item(s)")
+                    clearSelection()
+                }
+                exported > 0 -> message("Exported $exported item(s); one failed: $reason")
+                else -> message("Export failed: ${reason ?: "no item could be written"}")
+            }
+        }
+    }
+
     /** Re-encrypt an item with a fresh data key. */
     fun reencrypt(item: MediaItem) {
         viewModelScope.launch(actionErrorHandler) {

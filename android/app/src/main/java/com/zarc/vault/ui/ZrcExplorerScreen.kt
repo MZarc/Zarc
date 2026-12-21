@@ -15,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
@@ -22,7 +23,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -30,7 +33,9 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +50,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -61,14 +67,19 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -76,6 +87,8 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -105,6 +118,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.onClick as semanticsOnClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
@@ -112,6 +126,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -128,7 +143,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.zarc.vault.core.VaultRepository
 import org.json.JSONObject
 import com.zarc.vault.core.ZarcNative
+import com.zarc.vault.core.ALBUM_FAVOURITES
+import com.zarc.vault.core.ALBUM_RECENTS
 import com.zarc.vault.core.ZrcRepository
+import com.zarc.vault.ui.theme.ZarcPalette
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.SimpleDateFormat
@@ -150,13 +168,30 @@ import kotlin.math.min
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** How the container list is ordered. */
-private enum class ZrcSort(val title: String) {
-    NEWEST("Newest"),
+internal enum class ZrcSort(val title: String) {
+    NEWEST("Newest first"),
+    OLDEST("Oldest first"),
     NAME("Name"),
+    SIZE("Largest first"),
+}
+
+/** How the container list is filtered. */
+private enum class ZrcFilter(val title: String) {
+    ALL("All"),
+    IMAGES("Images"),
+    VIDEOS("Videos"),
+}
+
+/** Which surface the explorer is showing: all containers, or one album's. */
+private enum class ZrcExplorerTab {
+    ROLL, ALBUMS,
 }
 
 /** How many containers the grid materialises at once; loadMore grows it. */
 private const val PAGE_SIZE = 200
+
+/** The distance the floating nav bar keeps from the bottom edge. */
+private val FloatingBarGap = 12.dp
 
 /**
  * The `.zrc` file manager.
@@ -184,6 +219,7 @@ fun ZrcExplorerScreen(
     var metas by remember { mutableStateOf<Map<String, ZrcRepository.Meta>>(emptyMap()) }
     var thumbs by remember { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
     var sortBy by remember { mutableStateOf(ZrcSort.NEWEST) }
+    var filterBy by remember { mutableStateOf(ZrcFilter.ALL) }
     var columns by remember { mutableIntStateOf(4) }
     var selection by remember { mutableStateOf<Set<String>>(emptySet()) }
     var viewerIndex by remember { mutableStateOf<Int?>(null) }
@@ -191,10 +227,47 @@ fun ZrcExplorerScreen(
     var changedTick by remember { mutableIntStateOf(0) }
     var pageLimit by remember { mutableIntStateOf(PAGE_SIZE) }
     var overflowOpen by remember { mutableStateOf(false) }
+    var sortFilterOpen by remember { mutableStateOf(false) }
     var deleteConfirmCount by remember { mutableIntStateOf(0) }
+    var newAlbumDialog by remember { mutableStateOf(false) }
+    var selectionMoreOpen by remember { mutableStateOf(false) }
+    var moveSelectionDialog by remember { mutableStateOf(false) }
 
+    // ------------------------------------------------------------------ albums
     val folderUri: Uri? = state.zrcFolderUri?.let(Uri::parse)
     val folder = remember(folderUri) { folderUri?.let { DocumentFile.fromTreeUri(context, it) } }
+
+    var tab by remember { mutableStateOf(ZrcExplorerTab.ROLL) }
+    var albums by remember { mutableStateOf<List<ZrcRepository.ZrcAlbum>>(emptyList()) }
+    var selectedAlbumId by remember { mutableStateOf<String?>(null) }
+    var favouriteUris by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var albumActionAlbum by remember { mutableStateOf<ZrcRepository.ZrcAlbum?>(null) }
+    var albumEditOpen by remember { mutableStateOf(false) }
+    var albumRenameTarget by remember { mutableStateOf<ZrcRepository.ZrcAlbum?>(null) }
+    var albumChooseCover by remember { mutableStateOf<ZrcRepository.ZrcAlbum?>(null) }
+    var albumDeleteConfirm by remember { mutableStateOf<ZrcRepository.ZrcAlbum?>(null) }
+
+    /** Captures the delegated state into a plain val so smart-cast works. */
+    val currentAlbumId = selectedAlbumId
+    val albumOpen = currentAlbumId != null
+    val openAlbum = when (currentAlbumId) {
+        ALBUM_RECENTS ->
+            ZrcRepository.ZrcAlbum(id = ALBUM_RECENTS, name = "Recents")
+        ALBUM_FAVOURITES ->
+            ZrcRepository.ZrcAlbum(id = ALBUM_FAVOURITES, name = "Favourites")
+        else -> albums.firstOrNull { it.id == currentAlbumId }
+    }
+
+    /** Containers shown in the grid: all of them, or one album's members. */
+    val displayEntries = remember(entries, pageLimit, currentAlbumId) {
+        val list = if (currentAlbumId != null) {
+            folder?.let { zrc.albumMembers(it, currentAlbumId) } ?: entries
+        } else {
+            entries
+        }
+        list.take(pageLimit)
+    }
+
     // The container key is 32 bytes exactly: the blob seal takes a key of that
     // size, and the secret is hashed to it once per run.
     val key = remember { vault.sharedContainerKey() }
@@ -331,14 +404,43 @@ fun ZrcExplorerScreen(
 
     /** Remove the selection from the folder. */
     fun deleteSelection(ids: Set<String>) {
+        val granted = folder ?: return
         scope.launch(hubErrorHandler) {
             var removed = 0
             entries.filter { it.uri.toString() in ids }.forEach { entry ->
-                if (withContext(Dispatchers.IO) { zrc.delete(entry) }) removed++
+                if (withContext(Dispatchers.IO) { zrc.delete(entry) }) {
+                    removed++
+                    withContext(Dispatchers.IO) { zrc.dropFromAlbums(granted, entry.uri.toString()) }
+                }
             }
             selection = emptySet()
             Toast.makeText(context, "$removed file(s) deleted", Toast.LENGTH_LONG).show()
             changedTick++
+        }
+    }
+
+    /** Toggle favorite state of one or more containers. */
+    fun toggleFavorite(ids: Set<String>) {
+        val granted = folder ?: return
+        scope.launch(hubErrorHandler) {
+            ids.forEach { id ->
+                withContext(Dispatchers.IO) { zrc.toggleFavorite(granted, id) }
+            }
+            favouriteUris = ids.fold(favouriteUris) { acc, id ->
+                if (id in acc) acc - id else acc + id
+            }
+            changedTick++
+        }
+    }
+
+    /** The containers belonging to an album (system or user). */
+    fun membersOf(album: ZrcRepository.ZrcAlbum): List<ZrcRepository.Entry> {
+        return when (album.id) {
+            ALBUM_RECENTS -> entries
+            ALBUM_FAVOURITES ->
+                entries.filter { it.uri.toString() in album.favoriteUris.toSet() }
+            else ->
+                entries.filter { it.uri.toString() in album.memberUris.toSet() }
         }
     }
 
@@ -445,6 +547,15 @@ fun ZrcExplorerScreen(
     // asks for it. There is deliberately no background polling.
     LaunchedEffect(folder, changedTick) { rescan(initial = true) }
 
+    // Load the folder's albums whenever the grant changes or after a rescan.
+    LaunchedEffect(folder, changedTick) {
+        val loaded = withContext(Dispatchers.IO) { folder?.let { zrc.listAlbums(it) } ?: emptyList() }
+        albums = loaded.filter { it.id != ALBUM_RECENTS && it.id != ALBUM_FAVOURITES }
+        favouriteUris = loaded
+            .firstOrNull { it.id == ALBUM_FAVOURITES }
+            ?.favoriteUris?.toSet() ?: emptySet()
+    }
+
     // A new folder or a fresh scan replaces the entry list: start paging over
     // it from the first page again.
     LaunchedEffect(entries) {
@@ -458,22 +569,30 @@ fun ZrcExplorerScreen(
     // rest stay as plain entries until loadMore grows the page. This keeps the
     // grid composition, thumbnail decoding and selection state proportional to
     // what is on screen, not to the total folder size.
-    val visibleEntries = remember(entries, pageLimit) {
-        entries.take(pageLimit)
+    val visibleEntries = remember(displayEntries) {
+        displayEntries
     }
     val byId = remember(visibleEntries) { visibleEntries.associateBy { it.uri.toString() } }
-    val items = remember(visibleEntries) {
-        visibleEntries.map {
-            ZrcExplorerLogic.Item(it.uri.toString(), it.name, it.sizeBytes, it.lastModified)
-        }
+    val items = remember(visibleEntries, filterBy) {
+        visibleEntries
+            .filter {
+                when (filterBy) {
+                    ZrcFilter.ALL -> true
+                    ZrcFilter.IMAGES -> (metas[it.uri.toString()]?.mime ?: "").startsWith("image/")
+                    ZrcFilter.VIDEOS -> (metas[it.uri.toString()]?.mime ?: "").startsWith("video/")
+                }
+            }
+            .map {
+                ZrcExplorerLogic.Item(it.uri.toString(), it.name, it.sizeBytes, it.lastModified)
+            }
     }
     val sorted = remember(items, sortBy) {
-        ZrcExplorerLogic.sort(items, sortBy == ZrcSort.NAME)
+        ZrcExplorerLogic.sort(items, sortBy)
             .map { byId.getValue(it.id) }
     }
 
     val rows = remember(items, sortBy, metas) {
-        ZrcExplorerLogic.sections(items, sortBy == ZrcSort.NAME)
+        ZrcExplorerLogic.sections(items, sortBy)
             .flatMap { section ->
                 listOf<ZrcRow>(ZrcRow.Header(section.label, section.items.map { it.id })) +
                     section.items.map { ZrcRow.File(byId.getValue(it.id), metas[it.id]) }
@@ -599,14 +718,17 @@ fun ZrcExplorerScreen(
             delay(16)
         }
     }
-    BackHandler(enabled = selection.isNotEmpty() || viewerIndex != null) {
+    BackHandler(enabled = selection.isNotEmpty() || viewerIndex != null || albumOpen) {
         when {
             viewerIndex != null -> viewerIndex = null
             selection.isNotEmpty() -> selection = emptySet()
+            albumOpen -> selectedAlbumId = null
             else -> onClose()
         }
     }
-    BackHandler(enabled = selection.isEmpty() && viewerIndex == null) { onClose() }
+    BackHandler(enabled = selection.isEmpty() && viewerIndex == null) {
+        if (albumOpen) selectedAlbumId = null else onClose()
+    }
 
     // The overflow sheet is a top-level sibling, never a child of the title
     // row: inside a Row its ColumnScope receiver is the wrong one and the
@@ -627,12 +749,66 @@ fun ZrcExplorerScreen(
                 changedTick++
             },
             folderLabel = ZrcExplorerLogic.folderLabel(folderUri?.lastPathSegment),
+            showNewAlbum = tab == ZrcExplorerTab.ALBUMS,
+            onCreateAlbum = {
+                overflowOpen = false
+                newAlbumDialog = true
+            },
         )
+    }
+
+    // Sort & filter sheet, ported from the vault gallery.
+    if (sortFilterOpen) {
+        ZrcSortFilterSheet(
+            onDismiss = { sortFilterOpen = false },
+            itemCount = sorted.size,
+            sortBy = sortBy,
+            filterBy = filterBy,
+            onSort = { sortBy = it; sortFilterOpen = false },
+            onFilter = { filterBy = it; sortFilterOpen = false },
+        )
+    }
+
+    // Album actions sheet: rename, change cover, delete. Ported from the vault gallery.
+    if (albumEditOpen) {
+        albumActionAlbum?.let { album ->
+            ZarcSheet(onDismiss = { albumEditOpen = false }) {
+                SheetHeader(album.name, plural(membersOf(album).size, "item"))
+                SheetAction(
+                    icon = ZarcIcons.Edit,
+                    title = "Rename album",
+                    subtitle = "Change the name of this album",
+                    onClick = {
+                        albumEditOpen = false
+                        albumRenameTarget = album
+                    },
+                )
+                SheetAction(
+                    icon = ZarcIcons.Albums,
+                    title = "Change cover image",
+                    subtitle = "Choose a container as album cover",
+                    onClick = {
+                        albumEditOpen = false
+                        albumChooseCover = album
+                    },
+                )
+                SheetAction(
+                    icon = ZarcIcons.Delete,
+                    title = "Delete album",
+                    subtitle = "Containers inside stay in the folder",
+                    destructive = true,
+                    onClick = {
+                        albumEditOpen = false
+                        albumDeleteConfirm = album
+                    },
+                )
+            }
+        }
     }
 
     // ------------------------------------------------------------------ viewer
     viewerIndex?.let { index ->
-        sorted.getOrNull(index)?.let {
+        sorted.getOrNull(index)?.let { currentEntry ->
             ZrcMediaViewer(
                 entries = sorted,
                 startIndex = index,
@@ -640,6 +816,7 @@ fun ZrcExplorerScreen(
                 repository = zrc,
                 key = key,
                 metas = metas,
+                albums = albums,
                 onToggleSplit = { splitView = !splitView },
                 // Split is a per-viewing mode: it never survives closing the viewer, so the
                 // next container opens whole again.
@@ -648,6 +825,27 @@ fun ZrcExplorerScreen(
                     viewerIndex = null
                 },
                 onRescan = { changedTick++ },
+                // Delete is confirmed inside the viewer (over the image), so the
+                // confirmation never lands on the explorer screen after the
+                // viewer closes. Deleting removes the viewed container and
+                // closes the viewer since the item is gone.
+                onDeleteConfirm = {
+                    val granted = folder
+                    val entryUri = currentEntry.uri.toString()
+                    scope.launch(hubErrorHandler) {
+                        val deleted = withContext(Dispatchers.IO) { zrc.delete(currentEntry) }
+                        if (deleted) {
+                            granted?.let { withContext(Dispatchers.IO) { zrc.dropFromAlbums(it, entryUri) } }
+                            changedTick++
+                            Toast.makeText(
+                                context,
+                                "file deleted",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                        viewerIndex = null
+                    }
+                },
             )
             return@ZrcExplorerScreen
         }
@@ -730,8 +928,16 @@ fun ZrcExplorerScreen(
                     }
                 }
             } else {
-                // The title bar of the disguised-archive screen: a back button,
-                // the title, the refresh scan and the overflow menu.
+                // The title bar: back, title, refresh scan and overflow menu.
+                // When an album is open the back button leaves the album,
+                // otherwise it closes the explorer.
+                val backAction: () -> Unit = if (albumOpen) { { selectedAlbumId = null } } else { onClose }
+                val titleText = if (albumOpen) openAlbum?.name ?: "Album" else "Zarc File Explorer"
+                val countText = if (albumOpen) {
+                    "${sorted.size} item(s)"
+                } else {
+                    "${sorted.size} file(s) - " + formatBytes(sorted.sumOf { it.sizeBytes })
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -739,7 +945,7 @@ fun ZrcExplorerScreen(
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onClose) {
+                    IconButton(onClick = backAction) {
                         Icon(
                             imageVector = ZarcIcons.Back,
                             contentDescription = "Back",
@@ -748,7 +954,7 @@ fun ZrcExplorerScreen(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Zarc File Explorer",
+                            text = titleText,
                             style = MaterialTheme.typography.titleLarge.copy(
                                 fontWeight = FontWeight.SemiBold,
                             ),
@@ -756,8 +962,7 @@ fun ZrcExplorerScreen(
                             maxLines = 1,
                         )
                         Text(
-                            text = "${sorted.size} file(s) - " +
-                                formatBytes(sorted.sumOf { it.sizeBytes }),
+                            text = countText,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -825,7 +1030,76 @@ fun ZrcExplorerScreen(
                 }
             }
 
-            if (sorted.isEmpty() && busy == null) {
+            AnimatedContent(
+                targetState = if (tab == ZrcExplorerTab.ALBUMS && selectedAlbumId == null) "albums" else "roll",
+                transitionSpec = {
+                    (fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 4 })
+                        .togetherWith(fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 4 })
+                },
+                label = "content_transition",
+            ) { contentType: String ->
+                if (contentType == "albums") {
+                    // The album list: system albums (Recents, Favourites) first,
+                    // then the user's albums.
+                    val systemAlbums = listOf(
+                        ZrcRepository.ZrcAlbum(
+                            id = ALBUM_RECENTS,
+                            name = "Recents",
+                            coverUri = null,
+                            memberUris = entries.map { it.uri.toString() },
+                            favoriteUris = emptyList(),
+                        ),
+                        ZrcRepository.ZrcAlbum(
+                            id = ALBUM_FAVOURITES,
+                            name = "Favourites",
+                            coverUri = null,
+                            memberUris = emptyList(),
+                            favoriteUris = entries
+                                .filter { it.uri.toString() in favouriteUris }
+                                .map { it.uri.toString() },
+                        ),
+                    )
+                    val allAlbums = systemAlbums + albums
+                    if (allAlbums.isEmpty() && busy == null) {
+                        EmptyState(
+                            title = "No albums yet",
+                            subtitle = "Group your .zrc containers into albums.",
+                            icon = ZarcIcons.Albums,
+                        )
+                    } else {
+                        val context = LocalContext.current
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(2),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, FileExplorerBarRoom),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(allAlbums, key = { it.id }) { album ->
+                                val members = if (album.id == ALBUM_RECENTS) {
+                                    entries
+                                } else if (album.id == ALBUM_FAVOURITES) {
+                                    entries.filter { it.uri.toString() in album.favoriteUris.toSet() }
+                                } else {
+                                    entries.filter {
+                                        it.uri.toString() in album.memberUris.toSet()
+                                    }
+                                }
+                                val coverUri = album.coverUri ?: members.firstOrNull()?.uri?.toString()
+                                val coverThumb = coverUri?.let { thumbs[it] }
+                                ZrcAlbumCard(
+                                    album = album,
+                                    count = members.size,
+                                    coverThumb = coverThumb,
+                                    onClick = { selectedAlbumId = album.id },
+                                    onLongClick = if (album.id == ALBUM_RECENTS ||
+                                        album.id == ALBUM_FAVOURITES) null else ({ albumActionAlbum = album }),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    if (sorted.isEmpty() && busy == null) {
                 if (folderUri == null) {
                     EmptyState(
                         title = "No folder granted yet",
@@ -1333,49 +1607,63 @@ fun ZrcExplorerScreen(
                     }
                 }
             }
+            } // end else (roll view)
+            } // end AnimatedContent
+        }
+
+        // The floating navigation bar: roll, albums, sort & filter.
+        AnimatedVisibility(
+            visible = selection.isEmpty(),
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = fadeIn() + slideInVertically { it },
+            exit = fadeOut() + slideOutVertically { it },
+        ) {
+            FloatingNavBar(
+                current = tab,
+                onSelect = { newTab ->
+                    tab = newTab
+                    // When switching to Roll, clear any open album
+                    if (newTab == ZrcExplorerTab.ROLL) {
+                        selectedAlbumId = null
+                    }
+                },
+                onSortFilter = { sortFilterOpen = true },
+                sortFilterActive = sortBy != ZrcSort.NEWEST || filterBy != ZrcFilter.ALL,
+            )
         }
 
         // The create button is a floating action button, exactly like the
         // roll's import button; the selection keeps its own action bar.
-        if (selection.isEmpty()) {
+        AnimatedVisibility(
+            visible = selection.isEmpty(),
+            modifier = Modifier.align(Alignment.BottomEnd),
+            enter = fadeIn() + slideInVertically { it },
+            exit = fadeOut() + slideOutVertically { it },
+        ) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
                     .padding(end = 20.dp, bottom = FileExplorerBarRoom),
             ) {
                 ZrcCreateFab(onClick = { mediaPicker.launch(pickRequest) })
             }
-        } else {
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shadowElevation = 8.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    ZrcBarAction(
-                        label = "Export",
-                        icon = Icons.Rounded.Download,
-                        emphasized = true,
-                        modifier = Modifier.weight(1f),
-                    ) { exportSelection(selection) }
-                    ZrcBarAction(
-                        label = "Delete",
-                        icon = Icons.Rounded.Delete,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        deleteConfirmCount = selection.size
-                    }
-                }
-            }
+        }
+
+        AnimatedVisibility(
+            visible = selection.isNotEmpty(),
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = fadeIn() + slideInVertically { it },
+            exit = fadeOut() + slideOutVertically { it },
+        ) {
+            SelectionBottomBar(
+                selectionCount = selection.size,
+                selectionAllFavorite = selection.all { it in favouriteUris },
+                onFavorite = { toggleFavorite(selection) },
+                onDelete = {
+                    deleteConfirmCount = selection.size
+                },
+                onMore = { selectionMoreOpen = true },
+            )
         }
 
         // Delete confirmation dialog with quantity
@@ -1402,6 +1690,236 @@ fun ZrcExplorerScreen(
             )
         }
 
+        // Delete album confirmation dialog.
+        albumDeleteConfirm?.let { album ->
+            AlertDialog(
+                onDismissRequest = { albumDeleteConfirm = null },
+                icon = {
+                    Icon(
+                        imageVector = ZarcIcons.Delete,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                },
+                title = { Text("Delete album?") },
+                text = {
+                    Text(
+                        "Delete \"${album.name}\"? Containers inside will stay in the folder.",
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val id = album.id
+                            albumDeleteConfirm = null
+                            val granted = folder ?: return@Button
+                            scope.launch {
+                                withContext(Dispatchers.IO) { zrc.deleteAlbum(granted, id) }
+                                if (selectedAlbumId == id) selectedAlbumId = null
+                                changedTick++
+                            }
+                        },
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        ),
+                    ) {
+                        Text("Delete")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { albumDeleteConfirm = null }) {
+                        Text("Cancel")
+                    }
+                },
+            )
+        }
+
+        // Rename album dialog.
+        albumRenameTarget?.let { album ->
+            NameDialog(
+                title = "Rename album",
+                initial = album.name,
+                onDismiss = { albumRenameTarget = null },
+                onConfirm = {
+                    albumRenameTarget = null
+                    val newName = it
+                    folder?.let { granted ->
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                zrc.renameAlbum(granted, album.id, newName)
+                            }
+                            changedTick++
+                        }
+                    }
+                },
+            )
+        }
+
+        // Choose cover image sheet.
+        albumChooseCover?.let { album ->
+            val coverMembers = membersOf(album)
+            ZarcSheet(onDismiss = { albumChooseCover = null }) {
+                SheetHeader("Change cover image", album.name)
+                if (coverMembers.isEmpty()) {
+                    Text(
+                        text = "This album contains no containers yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(340.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        contentPadding = PaddingValues(8.dp),
+                    ) {
+                        items(coverMembers, key = { it.uri.toString() }) { entry ->
+                            Box(
+                                modifier = Modifier
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        val granted = folder ?: return@clickable
+                                        val entryUri = entry.uri.toString()
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                zrc.setAlbumCover(granted, album.id, entryUri)
+                                            }
+                                            albumChooseCover = null
+                                            changedTick++
+                                        }
+                                    },
+                            ) {
+                                val thumb = thumbs[entry.uri.toString()]
+                                if (thumb != null) {
+                                    Image(
+                                        bitmap = thumb,
+                                        contentDescription = entry.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(MaterialTheme.colorScheme.surfaceContainer),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "ZRC",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // New album dialog.
+        if (newAlbumDialog) {
+            NameDialog(
+                title = "New album",
+                initial = "",
+                onDismiss = { newAlbumDialog = false },
+                onConfirm = { name ->
+                    newAlbumDialog = false
+                    val granted = folder ?: return@NameDialog
+                    scope.launch {
+                        withContext(Dispatchers.IO) { zrc.createAlbum(granted, name) }
+                        // Bump the tick so the album-loading effect re-reads the
+                        // document on the main thread; the single reload path the
+                        // whole screen uses.
+                        changedTick++
+                    }
+                },
+            )
+        }
+
+        // Selection "More" sheet with export and move to album options.
+        if (selectionMoreOpen) {
+            ZarcSheet(onDismiss = { selectionMoreOpen = false }) {
+                SheetHeader("More options", plural(selection.size, "item selected"))
+                SheetAction(
+                    icon = Icons.Rounded.Download,
+                    title = "Export",
+                    subtitle = "Decrypt selected containers to a folder",
+                    onClick = {
+                        selectionMoreOpen = false
+                        exportSelection(selection)
+                        selection = emptySet()
+                    },
+                )
+                SheetAction(
+                    icon = ZarcIcons.Albums,
+                    title = "Move to album",
+                    subtitle = "Add selected containers to an album",
+                    onClick = {
+                        selectionMoreOpen = false
+                        moveSelectionDialog = true
+                    },
+                )
+            }
+        }
+
+        // Move selection to album dialog.
+        if (moveSelectionDialog) {
+            val userAlbums = albums.filter { it.id != ALBUM_RECENTS && it.id != ALBUM_FAVOURITES }
+            if (userAlbums.isEmpty()) {
+                AlertDialog(
+                    onDismissRequest = { moveSelectionDialog = false },
+                    title = { Text("No albums yet") },
+                    text = { Text("Create an album first from the Albums tab.") },
+                    confirmButton = {
+                        TextButton(onClick = { moveSelectionDialog = false }) { Text("OK") }
+                    },
+                )
+            } else {
+                ZarcSheet(onDismiss = { moveSelectionDialog = false }) {
+                    SheetHeader("Move to album", "Choose an album")
+                    // Lazy and height-bounded: inside the sheet's scrolling
+                    // column only the visible rows are composed.
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp),
+                    ) {
+                        items(userAlbums, key = { it.id }) { album ->
+                            SheetAction(
+                                icon = ZarcIcons.Albums,
+                                title = album.name,
+                                subtitle = plural(album.memberUris.size, "item"),
+                                onClick = {
+                                    moveSelectionDialog = false
+                                    val granted = folder ?: return@SheetAction
+                                    val uris = selection.toList()
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            uris.forEach { uri ->
+                                                zrc.addToAlbum(granted, album.id, uri)
+                                            }
+                                        }
+                                        selection = emptySet()
+                                        // Bump the tick so the album list re-reads
+                                        // the document on the main thread.
+                                        changedTick++
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // The vault's loader, not a bespoke box.
         BeautifulLoader(visible = busy != null, message = busy)
     }
@@ -1415,9 +1933,20 @@ private fun ZrcOverflowMenu(
     onPickFolder: () -> Unit,
     onScan: () -> Unit,
     folderLabel: String,
+    showNewAlbum: Boolean = false,
+    onCreateAlbum: (() -> Unit)? = null,
 ) {
     ZarcSheet(onDismiss = onDismiss) {
         SheetHeader("File Explorer", folderLabel)
+        if (showNewAlbum && onCreateAlbum != null) {
+            SheetAction(
+                icon = ZarcIcons.Add,
+                title = "New album",
+                subtitle = "Create a new album to group your containers",
+                onClick = onCreateAlbum,
+            )
+            SheetDivider()
+        }
         SheetAction(
             icon = ZarcIcons.RestoreBackup,
             title = "Open a .zrc file",
@@ -1514,6 +2043,330 @@ private fun ZrcInfoRow(label: String, value: String) {
     }
 }
 
+/** Sort & filter bottom sheet, ported from the vault gallery. */
+@Composable
+private fun ZrcSortFilterSheet(
+    onDismiss: () -> Unit,
+    itemCount: Int,
+    sortBy: ZrcSort,
+    filterBy: ZrcFilter,
+    onSort: (ZrcSort) -> Unit,
+    onFilter: (ZrcFilter) -> Unit,
+) {
+    ZarcSheet(onDismiss = onDismiss) {
+        SheetHeader("Sort & filter", plural(itemCount, "item"))
+        SheetLabel("Sort by")
+        ZrcSort.entries.forEach { sort ->
+            SheetAction(
+                icon = ZarcIcons.Sort,
+                title = sort.title,
+                selected = sortBy == sort,
+                onClick = {
+                    onSort(sort)
+                },
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        SheetLabel("Show")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ZrcFilter.entries.forEach { entry ->
+                androidx.compose.material3.FilterChip(
+                    selected = filterBy == entry,
+                    onClick = {
+                        onFilter(entry)
+                    },
+                    label = { Text(entry.title) },
+                    colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+/** The selection action bar: favourite, delete, more. Ported from the vault gallery. */
+@Composable
+private fun SelectionBottomBar(
+    selectionCount: Int,
+    selectionAllFavorite: Boolean,
+    onFavorite: () -> Unit,
+    onDelete: () -> Unit,
+    onMore: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(bottom = FloatingBarGap),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            color = Color(0xFF222226),
+            contentColor = Color.White,
+            shape = RoundedCornerShape(30.dp),
+            shadowElevation = 24.dp,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SelectionBottomItem(
+                    icon = if (selectionAllFavorite) ZarcIcons.Star else ZarcIcons.StarBorder,
+                    label = "Favourite",
+                    tint = if (selectionAllFavorite) ZarcPalette.favourite else Color.White,
+                    onClick = onFavorite,
+                )
+                SelectionBottomItem(
+                    icon = ZarcIcons.Delete,
+                    label = "Delete",
+                    tint = MaterialTheme.colorScheme.error,
+                    onClick = onDelete,
+                )
+                SelectionBottomItem(
+                    icon = ZarcIcons.More,
+                    label = "More",
+                    tint = Color.White,
+                    onClick = onMore,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionBottomItem(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color = Color.White,
+    onClick: () -> Unit,
+) {
+    val context = LocalContext.current
+    Column(
+        modifier = Modifier
+            .widthIn(min = 72.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable {
+                ZarcHaptics.click(context)
+                onClick()
+            }
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(24.dp),
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.Medium,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+            ),
+            color = tint,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            maxLines = 2,
+        )
+    }
+}
+
+/** One album card: tap to open the album and see its containers. */
+@Composable
+private fun ZrcAlbumCard(
+    album: ZrcRepository.ZrcAlbum,
+    count: Int,
+    coverThumb: ImageBitmap?,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)?,
+) {
+    val context = LocalContext.current
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = {
+                    ZarcHaptics.click(context)
+                    onClick()
+                },
+                onLongClick = if (onLongClick != null) {
+                    {
+                        ZarcHaptics.longPress(context)
+                        onLongClick()
+                    }
+                } else null,
+            ),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Column {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1.35f)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            ) {
+                if (coverThumb != null) {
+                    Image(
+                        bitmap = coverThumb,
+                        contentDescription = album.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        imageVector = ZarcIcons.Albums,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.Center).size(32.dp),
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = album.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = plural(count, "item"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** The floating navigation bar: roll, albums, sort & filter. */
+@Composable
+private fun FloatingNavBar(
+    current: ZrcExplorerTab,
+    onSelect: (ZrcExplorerTab) -> Unit,
+    onSortFilter: () -> Unit,
+    sortFilterActive: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(bottom = FloatingBarGap),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
+            shape = RoundedCornerShape(30.dp),
+            shadowElevation = 20.dp,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.07f)),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                FloatingNavItem(
+                    icon = ZarcIcons.Roll,
+                    label = "Roll",
+                    selected = current == ZrcExplorerTab.ROLL,
+                    onClick = { onSelect(ZrcExplorerTab.ROLL) },
+                )
+                FloatingNavItem(
+                    icon = ZarcIcons.Albums,
+                    label = "Albums",
+                    selected = current == ZrcExplorerTab.ALBUMS,
+                    onClick = { onSelect(ZrcExplorerTab.ALBUMS) },
+                )
+                FloatingNavItem(
+                    icon = ZarcIcons.Sort,
+                    label = "Sort & filter",
+                    selected = false,
+                    showBadge = sortFilterActive,
+                    onClick = onSortFilter,
+                )
+            }
+        }
+    }
+}
+
+/** One destination of the floating navigation bar. */
+@Composable
+private fun FloatingNavItem(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    showBadge: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val tint = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Column(
+        modifier = Modifier
+            .width(84.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box {
+            Box(
+                modifier = Modifier
+                    .width(42.dp)
+                    .height(26.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(if (selected) tint.copy(alpha = 0.16f) else Color.Transparent),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = tint,
+                    modifier = Modifier.size(21.dp),
+                )
+            }
+            if (showBadge) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 4.dp, y = (-2).dp)
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+            }
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = tint,
+        )
+    }
+}
+
 /**
  * The full-screen viewer of a `.zrc` file, ported whole from the vault
  * gallery: the swipe pager, the pinch-zoom media that only claims the
@@ -1529,9 +2382,11 @@ private fun ZrcMediaViewer(
     repository: ZrcRepository,
     key: ByteArray,
     metas: Map<String, ZrcRepository.Meta>,
+    albums: List<ZrcRepository.ZrcAlbum>,
     onToggleSplit: () -> Unit,
     onClose: () -> Unit,
     onRescan: () -> Unit,
+    onDeleteConfirm: () -> Unit,
 ) {
     val pagerState = rememberPagerState(
         initialPage = startIndex.coerceIn(0, maxOf(0, entries.size - 1)),
@@ -1556,7 +2411,12 @@ private fun ZrcMediaViewer(
     var flipX by remember(currentId) { mutableStateOf(false) }
     var hasEdits by remember(currentId) { mutableStateOf(false) }
     var showSaveDialog by remember(currentId) { mutableStateOf(false) }
+    var showDeleteDialog by remember(currentId) { mutableStateOf(false) }
     var editedBitmap by remember(currentId) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    // Split view picker state
+    var picker by remember { mutableStateOf<Int?>(null) } // 0 = primary, 1 = secondary, null = closed
+    var pickerTab by remember { mutableStateOf(0) } // 0 = Roll, 1 = Albums
+    var pickerSelectedAlbum by remember { mutableStateOf<String?>(null) }
     val onRotate = { rotation = (rotation + 90) % 360; hasEdits = true }
     val onFlip = { flipX = !flipX; hasEdits = true }
     val scope = rememberCoroutineScope()
@@ -1657,20 +2517,7 @@ private fun ZrcMediaViewer(
                     destructive = true,
                     onClick = {
                         viewerMenu = false
-                        scope.launch {
-                            val removed = withContext(Dispatchers.IO) {
-                                repository.delete(entry)
-                            }
-                            Toast.makeText(
-                                context,
-                                if (removed) "the container was deleted" else "it could not be deleted",
-                                Toast.LENGTH_LONG,
-                            ).show()
-                            if (removed) {
-                                onRescan()
-                                if (entries.size <= 1) onClose()
-                            }
-                        }
+                        showDeleteDialog = true
                     },
                 )
             }
@@ -1753,6 +2600,31 @@ private fun ZrcMediaViewer(
         )
     }
 
+    // Delete confirmation: appears over the image while the viewer is open,
+    // instead of on the explorer screen after the viewer closes.
+    if (showDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            title = { Text("Delete ${current?.name ?: "this item"}?") },
+            text = {
+                Text(
+                    "This cannot be undone.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteDialog = false
+                    onDeleteConfirm()
+                }) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
@@ -1779,6 +2651,7 @@ private fun ZrcMediaViewer(
                         isBottomPane = true,
                         onSingleTap = { chrome = !chrome },
                         onToggleChrome = { chrome = !chrome },
+                        onChange = { picker = 0; pickerTab = 0; pickerSelectedAlbum = null },
                         modifier = Modifier
                             .weight(ratio)
                             .fillMaxHeight(),
@@ -1794,6 +2667,7 @@ private fun ZrcMediaViewer(
                         isBottomPane = true,
                         onSingleTap = { chrome = !chrome },
                         onToggleChrome = { chrome = !chrome },
+                        onChange = { picker = 1; pickerTab = 0; pickerSelectedAlbum = null },
                         modifier = Modifier
                             .weight(1f - ratio)
                             .fillMaxHeight(),
@@ -1812,6 +2686,7 @@ private fun ZrcMediaViewer(
                         isBottomPane = false,
                         onSingleTap = { chrome = !chrome },
                         onToggleChrome = { chrome = !chrome },
+                        onChange = { picker = 0; pickerTab = 0; pickerSelectedAlbum = null },
                         modifier = Modifier
                             .weight(ratio)
                             .fillMaxWidth(),
@@ -1827,6 +2702,7 @@ private fun ZrcMediaViewer(
                         isBottomPane = true,
                         onSingleTap = { chrome = !chrome },
                         onToggleChrome = { chrome = !chrome },
+                        onChange = { picker = 1; pickerTab = 0; pickerSelectedAlbum = null },
                         modifier = Modifier
                             .weight(1f - ratio)
                             .fillMaxWidth(),
@@ -2111,6 +2987,183 @@ private fun ZrcMediaViewer(
             }
         }
     }
+
+    // Split view picker sheet with Roll/Albums tabs
+    picker?.let { target ->
+        ZarcSheet(onDismiss = { 
+            picker = null
+            pickerTab = 0
+            pickerSelectedAlbum = null
+        }) {
+            SheetHeader(
+                title = if (target == 0) "Replace the first photo" else "Choose the second photo",
+                subtitle = plural(entries.size, "item"),
+            )
+            
+            // Tabs for Roll and Albums
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = pickerTab == 0,
+                    onClick = { pickerTab = 0; pickerSelectedAlbum = null },
+                    label = { Text("Roll") },
+                )
+                FilterChip(
+                    selected = pickerTab == 1,
+                    onClick = { pickerTab = 1 },
+                    label = { Text("Albums") },
+                )
+            }
+            
+            if (pickerTab == 0) {
+                // Show all entries (Roll)
+                val choices = entries.filter { it.uri.toString() != entries.getOrNull(if (target == 0) secondaryPager.currentPage else primaryPager.currentPage)?.uri?.toString() }
+                if (choices.isEmpty()) {
+                    Text(
+                        text = "No other items available.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(360.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        items(choices, key = { it.uri.toString() }) { entry ->
+                            Box(
+                                modifier = Modifier
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        val index = entries.indexOfFirst { it.uri.toString() == entry.uri.toString() }
+                                        if (index >= 0) {
+                                            if (target == 0) {
+                                                scope.launch { primaryPager.animateScrollToPage(index) }
+                                            } else {
+                                                scope.launch { secondaryPager.animateScrollToPage(index) }
+                                            }
+                                        }
+                                        picker = null
+                                        pickerTab = 0
+                                        pickerSelectedAlbum = null
+                                    },
+                            ) {
+                                ZrcFilmTile(
+                                    entry = entry,
+                                    repository = repository,
+                                    key = key,
+                                    mime = metas[entry.uri.toString()]?.mime,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Show albums
+                val userAlbums = albums.filter { it.id != ALBUM_RECENTS && it.id != ALBUM_FAVOURITES }
+                if (pickerSelectedAlbum == null) {
+                    // Show album list
+                    if (userAlbums.isEmpty()) {
+                        Text(
+                            text = "No albums yet.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(2),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(360.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            contentPadding = PaddingValues(16.dp),
+                        ) {
+                            items(userAlbums, key = { it.id }) { album ->
+                                ZrcAlbumCard(
+                                    album = album,
+                                    count = album.memberUris.size,
+                                    coverThumb = null,
+                                    onClick = { pickerSelectedAlbum = album.id },
+                                    onLongClick = null,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    // Show album contents
+                    val album = albums.firstOrNull { it.id == pickerSelectedAlbum }
+                    val albumEntries = album?.memberUris?.mapNotNull { uri -> entries.firstOrNull { it.uri.toString() == uri } } ?: emptyList()
+                    
+                    if (albumEntries.isEmpty()) {
+                        Text(
+                            text = "This album is empty.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(360.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            items(albumEntries, key = { it.uri.toString() }) { entry ->
+                                Box(
+                                    modifier = Modifier
+                                        .aspectRatio(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            val index = entries.indexOfFirst { it.uri.toString() == entry.uri.toString() }
+                                            if (index >= 0) {
+                                                if (target == 0) {
+                                                    scope.launch { primaryPager.animateScrollToPage(index) }
+                                                } else {
+                                                    scope.launch { secondaryPager.animateScrollToPage(index) }
+                                                }
+                                            }
+                                            picker = null
+                                            pickerTab = 0
+                                            pickerSelectedAlbum = null
+                                        },
+                                ) {
+                                    ZrcFilmTile(
+                                        entry = entry,
+                                        repository = repository,
+                                        key = key,
+                                        mime = metas[entry.uri.toString()]?.mime,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    
+                    // Back button
+                    SheetAction(
+                        icon = ZarcIcons.Back,
+                        title = "Back to albums",
+                        subtitle = "Choose a different album",
+                        onClick = { pickerSelectedAlbum = null },
+                    )
+                }
+            }
+        }
+    }
 }
 
 /** Hide the system bars while the viewer is immersive, and restore them. */
@@ -2152,6 +3205,7 @@ private fun ZrcSplitPane(
     modifier: Modifier = Modifier,
     onSingleTap: () -> Unit,
     onToggleChrome: () -> Unit,
+    onChange: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2222,6 +3276,41 @@ private fun ZrcSplitPane(
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                             .widthIn(max = 180.dp),
                     )
+                }
+            }
+
+            // Change photo button (TopEnd)
+            AnimatedVisibility(
+                visible = chrome,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .then(
+                        if (isTopPane) {
+                            Modifier.statusBarsPadding().padding(top = 56.dp)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(end = 12.dp, top = 8.dp),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.65f),
+                    border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.2f)),
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clickable(onClick = onChange),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = ZarcIcons.Roll,
+                            contentDescription = "Choose photo",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
 

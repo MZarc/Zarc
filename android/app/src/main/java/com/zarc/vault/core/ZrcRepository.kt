@@ -50,6 +50,15 @@ class ZrcRepository(private val context: Context) {
         val createdAt: Long,
     )
 
+    /** One album of .zrc containers, stored as a hidden JSON file in the folder. */
+    data class ZrcAlbum(
+        val id: String,
+        val name: String,
+        val coverUri: String? = null,
+        val memberUris: List<String> = emptyList(),
+        val favoriteUris: List<String> = emptyList(),
+    )
+
     /** Why a conversion could not finish; the caller turns it into a message. */
     class ConversionError(message: String) : IOException(message)
 
@@ -244,6 +253,145 @@ class ZrcRepository(private val context: Context) {
     fun delete(entry: Entry): Boolean =
         DocumentFile.fromSingleUri(context, entry.uri)?.delete() ?: false
 
+    // --------------------------------------------------------- albums
+    /**
+     * The hidden JSON document that holds every album of [folder].
+     *
+     * A provider that appends the MIME extension on create leaves it on
+     * disk as `.zarc_albums.json`, and a retry can leave suffixed
+     * duplicates behind; the exact-name lookup missed all of them and hid
+     * every album of the folder. Matching on the prefix and taking the
+     * newest document finds it however the provider spelled it.
+     */
+    private fun albumsDocument(folder: DocumentFile): DocumentFile? =
+        folder.listFiles()
+            ?.filter { it.isFile && isAlbumDocumentName(it.name) }
+            ?.maxByOrNull { it.lastModified() }
+
+    /** Every album of [folder]. Parsing is defensive: a malformed document
+     *  yields the albums it can still read instead of hiding all of them. */
+    fun listAlbums(folder: DocumentFile): List<ZrcAlbum> {
+        val doc = albumsDocument(folder) ?: return emptyList()
+        val payload = readAll(doc.uri) ?: return emptyList()
+        return ZrcAlbumDocument.parse(String(payload))
+    }
+
+    /** Persist [albums] as the hidden JSON document of [folder]. */
+    fun saveAlbums(folder: DocumentFile, albums: List<ZrcAlbum>) {
+        val parentUri = treeDocumentUri(folder.uri) ?: folder.uri
+        val uri = runCatching {
+            albumsDocument(folder)?.uri
+                ?: DocumentsContract.createDocument(
+                    context.contentResolver,
+                    parentUri,
+                    "application/json",
+                    ALBUMS_CREATE_NAME,
+                )
+        }.getOrNull() ?: return
+        context.contentResolver.openOutputStream(uri)?.use { out ->
+            out.write(ZrcAlbumDocument.serialize(albums).toByteArray(Charsets.UTF_8))
+        }
+    }
+
+    /** Create a new album in [folder]. */
+    fun createAlbum(folder: DocumentFile, name: String): ZrcAlbum {
+        val albums = listAlbums(folder)
+        val album = ZrcAlbum(
+            id = "zrc_album_" + System.currentTimeMillis(),
+            name = name,
+        )
+        saveAlbums(folder, albums + album)
+        return album
+    }
+
+    /** Rename an album of [folder]. */
+    fun renameAlbum(folder: DocumentFile, id: String, name: String) {
+        val albums = listAlbums(folder)
+        saveAlbums(folder, albums.map { if (it.id == id) it.copy(name = name) else it })
+    }
+
+    /** Delete an album of [folder]. Its containers stay in the folder. */
+    fun deleteAlbum(folder: DocumentFile, id: String) {
+        val albums = listAlbums(folder)
+        saveAlbums(folder, albums.filter { it.id != id })
+    }
+
+    /** Set the members of an album of [folder]. */
+    fun setAlbumMembers(folder: DocumentFile, id: String, memberUris: List<String>) {
+        val albums = listAlbums(folder)
+        saveAlbums(folder, albums.map { if (it.id == id) it.copy(memberUris = memberUris) else it })
+    }
+
+    /** Set the cover container of an album of [folder]. */
+    fun setAlbumCover(folder: DocumentFile, id: String, coverUri: String?) {
+        val albums = listAlbums(folder)
+        saveAlbums(folder, albums.map { if (it.id == id) it.copy(coverUri = coverUri) else it })
+    }
+
+    /** Add a container to an album of [folder]. */
+    fun addToAlbum(folder: DocumentFile, id: String, memberUri: String) {
+        val albums = listAlbums(folder)
+        saveAlbums(folder, albums.map { album ->
+            if (album.id == id && memberUri !in album.memberUris) {
+                album.copy(memberUris = album.memberUris + memberUri)
+            } else album
+        })
+    }
+
+    /** Drop a deleted container from every album of [folder]. */
+    fun dropFromAlbums(folder: DocumentFile, removedUri: String) {
+        val albums = listAlbums(folder)
+        val changed = albums.map { album ->
+            val newMembers = album.memberUris.filter { it != removedUri }
+            val newCover = if (album.coverUri == removedUri) null else album.coverUri
+            if (newMembers.size != album.memberUris.size || newCover != album.coverUri) {
+                album.copy(memberUris = newMembers, coverUri = newCover)
+            } else album
+        }
+        val anyChanged = changed.withIndex().any { (i, c) -> c != albums[i] }
+        if (anyChanged) {
+            saveAlbums(folder, changed)
+        }
+    }
+
+    /** Toggle one container's favorite state in [folder]. */
+    fun toggleFavorite(folder: DocumentFile, uri: String) {
+        val albums = listAlbums(folder)
+        val favAlbum = albums.firstOrNull { it.id == ALBUM_FAVOURITES }
+        val newFavorites = if (favAlbum != null && favAlbum.favoriteUris.contains(uri)) {
+            favAlbum.favoriteUris.filter { it != uri }
+        } else {
+            (favAlbum?.favoriteUris ?: emptyList()) + uri
+        }
+        val updated = favAlbum?.copy(favoriteUris = newFavorites)
+        val others = albums.filter { it.id != ALBUM_FAVOURITES }
+        saveAlbums(folder, others + (if (updated != null) listOf(updated) else emptyList()))
+    }
+
+    /** The favorited containers of [folder], newest first. */
+    fun favouriteMembers(folder: DocumentFile): List<Entry> {
+        val favSet = listAlbums(folder).firstOrNull { it.id == ALBUM_FAVOURITES }
+            ?.favoriteUris ?: emptyList()
+        if (favSet.isEmpty()) return emptyList()
+        val set = favSet.toSet()
+        return list(folder).filter { it.uri.toString() in set }
+            .sortedByDescending { it.lastModified }
+    }
+
+    /** The containers of one album of [folder], newest first. System albums are built live. */
+    fun albumMembers(folder: DocumentFile, id: String): List<Entry> {
+        return when (id) {
+            ALBUM_RECENTS -> list(folder)
+            ALBUM_FAVOURITES -> favouriteMembers(folder)
+            else -> {
+                val album = listAlbums(folder).firstOrNull { it.id == id } ?: return emptyList()
+                val memberSet = album.memberUris.toSet()
+                list(folder).filter { it.uri.toString() in memberSet }
+                    .sortedByDescending { it.lastModified }
+            }
+        }
+    }
+
     /**
      * Whether a document can be created in [treeUri] right now.
      *
@@ -391,3 +539,26 @@ class ZrcRepository(private val context: Context) {
         const val MAX_MEDIA_BYTES = Int.MAX_VALUE - (1 shl 20)
     }
 }
+
+/** The hidden JSON document that holds every album of a folder. */
+private const val ALBUMS_FILE_NAME = ".zarc_albums"
+
+/**
+ * The name given when the document must be created: it already carries the
+ * extension that matches the JSON mime type, so a provider that appends one
+ * on create does not rename it out from under the lookup.
+ */
+private const val ALBUMS_CREATE_NAME = "$ALBUMS_FILE_NAME.json"
+
+/**
+ * Whether [name] identifies the folder's hidden album document, however the
+ * storage provider spelled it: the bare name, the extension-appended
+ * `.zarc_albums.json`, or a suffixed duplicate a retry left behind.
+ */
+internal fun isAlbumDocumentName(name: String?): Boolean =
+    name != null && name.startsWith(ALBUMS_FILE_NAME)
+
+/** System album id for every container, newest first. */
+const val ALBUM_RECENTS = "zrc_album_recents"
+/** System album id for favorited containers, newest first. */
+const val ALBUM_FAVOURITES = "zrc_album_favourites"

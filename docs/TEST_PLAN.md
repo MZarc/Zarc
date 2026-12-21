@@ -10,6 +10,7 @@ The actual results are in `docs/VALIDATION_REPORT.md`.
 | Layer | Where | What it proves |
 |-------|-------|----------------|
 | Rust unit tests | `crates/zarc-core/src/**` (`#[cfg(test)]` modules) | the primitives behave as documented |
+| Android JVM unit tests | `android/app/src/test/` | the Uri-free decisions: the `.zrc` grid's sorting, sectioning and selection sweeps, and the hidden album document's parse/serialize round trip, defensive shapes and file-name recognition |
 | Rust integration tests | `crates/zarc-core/tests/*.rs` | the container format, the key hierarchy and the vault behave as specified against the *real* libsodium |
 | Cross-implementation interop | `crates/zarc-core/tests/interop.rs` | the FFI layer speaks the documented libsodium wire format |
 | Property based tests | `crates/zarc-core/tests/property.rs` | the parser and the vault hold their invariants for arbitrary input |
