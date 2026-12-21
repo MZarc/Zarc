@@ -121,4 +121,31 @@ class ZrcAlbumDocumentTest {
         assertFalse(isAlbumDocumentName("notes.json"))
         assertFalse(isAlbumDocumentName("zarc_albums"))
     }
+
+    @Test
+    fun `the sandbox album store key is stable per folder uri`() {
+        val uri = "content://com.android.externalstorage.documents/tree/primary%3ADownloads"
+
+        // The same folder always maps to the same sandbox document.
+        assertEquals(albumStoreKey(uri), albumStoreKey(uri))
+    }
+
+    @Test
+    fun `two different folders never share a sandbox album document`() {
+        val a = albumStoreKey("content://.../tree/primary%3ADownloads")
+        val b = albumStoreKey("content://.../tree/primary%3ADocuments")
+
+        assertFalse(a == b)
+    }
+
+    @Test
+    fun `the sandbox album store key is a safe file name`() {
+        // Uri-derived characters (: / %) must never reach the file name.
+        val key = albumStoreKey("content://com.android.externalstorage.documents/tree/primary%3ADownloads%2FJournal")
+
+        assertTrue(key.startsWith("albums_"))
+        assertTrue(key.endsWith(".json"))
+        assertTrue(key.none { it in ":/\\%*?\"" })
+        assertEquals(7 + 64 + ".json".length, key.length)
+    }
 }

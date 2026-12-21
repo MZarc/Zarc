@@ -254,42 +254,79 @@ class ZrcRepository(private val context: Context) {
         DocumentFile.fromSingleUri(context, entry.uri)?.delete() ?: false
 
     // --------------------------------------------------------- albums
+    // Album organisation lives in the app's private storage
+    // (noBackupFilesDir), one document per granted folder, keyed by the
+    // hash of its tree uri - the same home as the vault's sealed catalog,
+    // and out of reach of junk cleaners, file managers and folder sync.
+    // Older builds kept a hidden `.zarc_albums.json` inside the shared
+    // folder, where a cleaner could delete it and take every album with
+    // it; that document is migrated once into the sandbox and then removed
+    // from the folder, so the shared folder holds `.zrc` containers only.
+
     /**
-     * The hidden JSON document that holds every album of [folder].
+     * The sandbox document that holds every album of [folder].
      *
-     * A provider that appends the MIME extension on create leaves it on
-     * disk as `.zarc_albums.json`, and a retry can leave suffixed
-     * duplicates behind; the exact-name lookup missed all of them and hid
-     * every album of the folder. Matching on the prefix and taking the
-     * newest document finds it however the provider spelled it.
+     * Keyed by [albumStoreKey] so re-granting the same folder keeps its
+     * albums, a different folder gets its own document, and no uri-derived
+     * character can break the file name.
      */
-    private fun albumsDocument(folder: DocumentFile): DocumentFile? =
+    private fun albumStoreFile(folder: DocumentFile): File {
+        val dir = File(context.noBackupFilesDir, ALBUM_STORE_DIR).apply { mkdirs() }
+        return File(dir, albumStoreKey(folder.uri.toString()))
+    }
+
+    /**
+     * The legacy hidden document older builds wrote inside the shared
+     * folder. A provider that appends the MIME extension on create leaves
+     * it as `.zarc_albums.json`, and a retry can leave suffixed duplicates
+     * behind; the prefix match takes the newest one however it is spelled.
+     */
+    private fun legacyAlbumDocument(folder: DocumentFile): DocumentFile? =
         folder.listFiles()
             ?.filter { it.isFile && isAlbumDocumentName(it.name) }
             ?.maxByOrNull { it.lastModified() }
 
+    /**
+     * One-time migration of the legacy folder document into the sandbox.
+     *
+     * The sandbox document wins as soon as it exists. The legacy copy is
+     * deleted only after the written sandbox document has been read back
+     * and parses to the same albums - a failed or partial write leaves the
+     * legacy document in place as the source of truth.
+     */
+    private fun migrateLegacyAlbums(folder: DocumentFile) {
+        val store = albumStoreFile(folder)
+        if (store.exists()) return
+        val legacy = legacyAlbumDocument(folder) ?: return
+        val payload = readAll(legacy.uri) ?: return
+        val albums = ZrcAlbumDocument.parse(String(payload))
+        val verified = runCatching {
+            store.writeText(ZrcAlbumDocument.serialize(albums))
+            ZrcAlbumDocument.parse(store.readText()) == albums
+        }.getOrDefault(false)
+        if (!verified) {
+            // Keep the legacy document; never strand the albums on a
+            // half-written sandbox file.
+            store.delete()
+            return
+        }
+        runCatching { legacy.delete() }
+    }
+
     /** Every album of [folder]. Parsing is defensive: a malformed document
      *  yields the albums it can still read instead of hiding all of them. */
     fun listAlbums(folder: DocumentFile): List<ZrcAlbum> {
-        val doc = albumsDocument(folder) ?: return emptyList()
-        val payload = readAll(doc.uri) ?: return emptyList()
-        return ZrcAlbumDocument.parse(String(payload))
+        val store = albumStoreFile(folder)
+        if (!store.exists()) migrateLegacyAlbums(folder)
+        val payload = runCatching { store.readText() }.getOrNull() ?: return emptyList()
+        return ZrcAlbumDocument.parse(payload)
     }
 
-    /** Persist [albums] as the hidden JSON document of [folder]. */
+    /** Persist [albums] as the sandbox album document of [folder]. */
     fun saveAlbums(folder: DocumentFile, albums: List<ZrcAlbum>) {
-        val parentUri = treeDocumentUri(folder.uri) ?: folder.uri
-        val uri = runCatching {
-            albumsDocument(folder)?.uri
-                ?: DocumentsContract.createDocument(
-                    context.contentResolver,
-                    parentUri,
-                    "application/json",
-                    ALBUMS_CREATE_NAME,
-                )
-        }.getOrNull() ?: return
-        context.contentResolver.openOutputStream(uri)?.use { out ->
-            out.write(ZrcAlbumDocument.serialize(albums).toByteArray(Charsets.UTF_8))
+        if (!albumStoreFile(folder).exists()) migrateLegacyAlbums(folder)
+        runCatching {
+            albumStoreFile(folder).writeText(ZrcAlbumDocument.serialize(albums))
         }
     }
 
@@ -540,23 +577,34 @@ class ZrcRepository(private val context: Context) {
     }
 }
 
-/** The hidden JSON document that holds every album of a folder. */
+/**
+ * The hidden JSON document older builds kept inside the shared folder.
+ * Only the migration still reads it; albums now live in the sandbox.
+ */
 private const val ALBUMS_FILE_NAME = ".zarc_albums"
 
 /**
- * The name given when the document must be created: it already carries the
- * extension that matches the JSON mime type, so a provider that appends one
- * on create does not rename it out from under the lookup.
- */
-private const val ALBUMS_CREATE_NAME = "$ALBUMS_FILE_NAME.json"
-
-/**
- * Whether [name] identifies the folder's hidden album document, however the
+ * Whether [name] identifies the legacy folder album document, however the
  * storage provider spelled it: the bare name, the extension-appended
  * `.zarc_albums.json`, or a suffixed duplicate a retry left behind.
  */
 internal fun isAlbumDocumentName(name: String?): Boolean =
     name != null && name.startsWith(ALBUMS_FILE_NAME)
+
+/** The sandbox directory holding one album document per granted folder. */
+internal const val ALBUM_STORE_DIR = "zrc_albums"
+
+/**
+ * The sandbox file name for the album document of the folder identified by
+ * [folderUri]: a SHA-256 of the uri, so no uri-derived character can break
+ * the file name, the same folder always maps to the same document, and two
+ * folders can never collide onto one another's albums.
+ */
+internal fun albumStoreKey(folderUri: String): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(folderUri.toByteArray(Charsets.UTF_8))
+    return "albums_" + digest.joinToString("") { "%02x".format(it) } + ".json"
+}
 
 /** System album id for every container, newest first. */
 const val ALBUM_RECENTS = "zrc_album_recents"

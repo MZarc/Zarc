@@ -4,8 +4,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * The on-disk format of the hidden album document (`.zarc_albums`) of a
- * `.zrc` folder.
+ * The on-disk format of a folder's album document: one JSON document per
+ * granted folder, kept in the app's private storage (`noBackupFilesDir`),
+ * with the legacy `.zarc_albums.json` folder copy migrated into it once.
  *
  * Parsing is defensive by contract: a document that is missing keys, holds
  * the wrong type, or is outright malformed yields the albums it can still

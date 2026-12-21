@@ -366,11 +366,11 @@ the originating phone. A vault key rotation does not orphan `.zrc` files.
   both members, and overwrite the container in place. Discarding edits leaves
   the file untouched.
 
-## The hidden album document (`.zarc_albums.json`)
+## The album document (app-private storage)
 
 The File Explorer keeps its organisation — albums, favourites, covers — in one
-hidden JSON document inside the granted folder, created when the first album
-is:
+JSON document **per granted folder**, inside the app's private storage
+(`noBackupFilesDir/zrc_albums/`), created when the first album is:
 
 ```json
 {"albums":[{"id":"zrc_album_1700000000000","name":"Trips",
@@ -379,28 +379,47 @@ is:
             "favorites":["<container uri>", "..."]}]}
 ```
 
+The file name is `albums_<sha-256 of the folder's tree uri>.json`, so re-granting
+the same folder keeps its albums, two folders can never collide onto one
+another's organisation, and no uri-derived character (`:`, `/`, `%`) can break
+the file name.
+
+* **Why the sandbox, and not the folder.** Older builds kept a hidden
+  `.zarc_albums.json` inside the granted folder. A shared folder is reachable
+  by junk cleaners, file managers, folder sync and the user's own file
+  manager — deleting that one file deleted every album with it, which was
+  observed in the field. The organisation now lives where the vault's sealed
+  catalog lives: private to the app, out of cleaner reach, and the shared
+  folder holds `.zrc` containers only.
+* **Migration.** On first access after the update, a legacy folder document
+  (any file whose name starts with `.zarc_albums` — providers may append the
+  mime extension, and a retry may leave suffixed duplicates, so the lookup
+  takes the newest match) is parsed, written into the sandbox, **read back
+  and verified to parse to the same albums**, and only then deleted from the
+  folder. A failed or partial write leaves the legacy document untouched as
+  the source of truth. An exact-name lookup in the old design is what once
+  made every album invisible: the file existed, the lookup missed it, and the
+  list came back empty.
 * **Scope.** File-manager metadata only: album names, the URIs of the
   containers they group, favourited containers, and an optional cover. It
   never contains media bytes and never duplicates the sealed metadata — the
   real name and MIME type stay inside each container. The container URIs it
   references point at the chronological `zarc_ddmmyyyyhhmmss.zrc` files above.
-* **Not sealed, deliberately.** The document sits at the same trust level as
-  the folder listing itself, which already reveals that N containers exist and
-  when they were created. What the document adds is which containers the user
-  grouped together and what they named the groups.
-* **Provider naming.** A storage provider may append the mime extension when
-  a document is created, so the file can appear as `.zarc_albums.json` even
-  when Zarc asked for `.zarc_albums`. The lookup therefore accepts any file
-  whose name starts with `.zarc_albums` and prefers the newest by modification
-  time; creation asks for `.zarc_albums.json` directly so providers do not
-  rename it. An exact-name lookup is what once made every album invisible:
-  the file existed, the lookup missed it, and the list came back empty.
+* **Not sealed, deliberately.** The document is protected by the app sandbox
+  rather than by AEAD. It reveals only which containers the user grouped
+  together and what they named the groups — never media content. Sealing it
+  would add no protection the sandbox does not already give against the
+  threats that matter here (cleaners, other apps, sync).
+* **The honest limit.** The organisation travels with the app, not with the
+  folder: clearing Zarc's app data removes it exactly as it removes the vault
+  itself, and copying `.zrc` files to another phone carries the media but not
+  the grouping.
 * **Defensive parsing.** A missing key, a wrong type, a malformed entry, or a
   truncated write yields the albums the document can still describe — never
   an empty list, never a crash. Entries without an id or a name are skipped;
   blank URIs are dropped. The parser and the serializer are one pure object
-  (`ZrcAlbumDocument`) with JVM unit tests covering the round trip and every
-  malformed shape above.
+  (`ZrcAlbumDocument`) with JVM unit tests covering the round trip, every
+  malformed shape above, and the sandbox key derivation.
 * **Lifecycle.** Deleting a container removes it from every album and from the
   favourites list; deleting an album never touches the containers inside. The
   system albums *Recents* and *Favourites* are computed live and are not
